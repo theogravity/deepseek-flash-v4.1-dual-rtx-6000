@@ -2,9 +2,9 @@
 
 The same serving setup as [`../compose`](../compose), rebuilt on a current vLLM nightly instead of the recipe's pinned one.
 
-**Status: experimental, not the default.** [`../compose/docker-compose.yml`](../compose/docker-compose.yml) stays on the recipe image.
-The port boots, keeps the same KV pool and renders prompts identically (see [Encoder parity](#encoder-parity)); the performance comparison
-is still running (see [Results](#results)), and there are [known gaps](#known-gaps).
+**Status: abandoned as a serving option for now.** [`../compose/docker-compose.yml`](../compose/docker-compose.yml) stays on the recipe image.
+The port boots, keeps the same KV pool and renders prompts identically (see [Encoder parity](#encoder-parity)), but it was not competitive and
+hangs on long prompts (see [Results](#results)); there are also [known gaps](#known-gaps).
 
 ## Why
 
@@ -138,26 +138,24 @@ Verified on our machine with the compose file in this directory:
 - All runtime hooks install: `DS41_*` dense GEMV / one-copy, WOA FP8, FP8 `lm_head`, embed host, fused decode, CAR, fp8ar, rowtopk,
   xmoe flat, `xmoe_do_i8` decode-once, CPU host experts (integrate3), NVMe Engram (×4).
 - KV pool: 2,769,546 tokens, identical to the recipe image.
-- Model load 189 s (recipe image: 244 s); healthy after ~5.5 min.
-- API key checks: 401 without a key, 200 / 200 with it; `/health` 200 (not key-protected).
+- API key checks: 401 without a key, 200 with `Authorization: Bearer`, 200 with `x-api-key`; `/health` 200 (not key-protected).
 
 ## Known gaps
 
 - **Replay trim with vision:** upstream's far-chunk trim (#65524) turns itself off for multimodal models, and vision is on here. Whether this
-  costs prefill speed is under investigation (see the early observation in [Results](#results)).
+  costs prefill speed is untested (see [Results](#results)).
 - **The recipe's 2026-11-23 revision is not ported** (its kernels are not built either).
 - **LMCache VMM path untested** (see [LMCache](#lmcache)).
 - **Tokenizer memo not ported.** On the recipe image it is on together with the layer skip (6–9% faster prefill for the pair, [`../docs/TUNING.md`](../docs/TUNING.md)).
 
 ## Results
 
-(pending: 3-pass comparison vs the recipe image)
+**Abandoned for now; the recipe image stays the serving image.**
 
-Early observation from the first pass only, not a result:
-
-| | This port | Recipe image (baseline) |
-|---|---|---|
-| Warm decode, 1 / 4 / 6 streams (tok/s) | 318 / 555 / 556 | ~300–305 / 537–552 / 620–640 |
-| Cold TTFT at 60k tokens | 18.9 s | 5.3–7.4 s |
-
-The cold-TTFT gap is under investigation.
+- **Performance:** only the first pass of the planned three-pass comparison ran. It was not competitive with the recipe image, and the run then hung (below).
+- **Hang at a ~196k-token prompt:**
+  - Both workers stuck in `cuKernelSetAttribute` inside cuBLAS 13.4 `cublasGemmEx`, called from exllamav3's hgemm on the EXL3 prefill path.
+  - GPUs idle, no Xid; vLLM's RPC timeout fired after 300 s.
+  - Reproduced on a fresh boot with a different prefill chunk.
+  - Likely cause (unconfirmed): a GIL deadlock between that cuBLAS call and the NVMe Engram Python host function. A standalone repro also hung on the old image.
+- **Untested hypotheses for the slowness:** the vision-disabled replay trim (see [Known gaps](#known-gaps)), breakable CUDA graphs, the layer skip.

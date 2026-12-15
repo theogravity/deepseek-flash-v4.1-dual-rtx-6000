@@ -143,7 +143,7 @@ patches/
   engram-nvme/  NVMe-backed Engram tables: patcher, patched files, diff, model-free GPU test
   lmcache/      LMCache server launcher (container entrypoint) and the derived-image script
   api-auth/     vLLM auth that also accepts x-api-key
-vllm-main/      experimental: the same setup on a vLLM main nightly (ported patch series, build scripts, compose variant); not the default
+vllm-main/      abandoned for now: the same setup on a vLLM main nightly (ported patch series, build scripts, compose variant); not competitive, hangs on long prompts
 bench/          decode / prefill / concurrency / soak / interference / LMCache-restore scripts and the sandboxed quality suite
   encoder_parity.py  prompt-token parity of two servers over a fixed 50-request corpus (used to validate vllm-main/)
 docs/           INSTALL.md (step-by-step install and build), TUNING.md (tuning table, troubleshooting), BENCHMARKS.md (methodology and results)
