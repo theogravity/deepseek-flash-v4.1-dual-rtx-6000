@@ -3,7 +3,7 @@
 
     docker run --rm --gpus device=0 -e DSV41_ENGRAM_INT4=1 -e DSV41_ENGRAM_NVME=1 \
       -v <patched>/engram.py:/usr/local/lib/python3.12/dist-packages/vllm/models/deepseek_v41/common/engram.py:ro \
-      -v /mnt/models/dsv41-flash-exl3:/mnt/models/dsv41-flash-exl3:ro \
+      -v /mnt/models/dsv41-flash-1214-exl3:/mnt/models/dsv41-flash-1214-exl3:ro \
       -v <this dir>:/t:ro --entrypoint python3 <image> -I /t/test_nvme_lookup.py
 
 Checks (1) staged bytes == independent pread of the shard file, (2) lookup semantics
@@ -22,7 +22,7 @@ import triton
 
 from vllm.models.deepseek_v41.common import engram as E
 
-MODEL = os.environ.get("MODEL_DIR", "/mnt/models/dsv41-flash-exl3")
+MODEL = os.environ.get("MODEL_DIR", "/mnt/models/dsv41-flash-1214-exl3")
 DIM, QB, TOTAL = 256, 32, 24
 LAYER = 1
 torch.manual_seed(int(os.environ.get("SEED", "0")))

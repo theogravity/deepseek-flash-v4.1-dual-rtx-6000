@@ -24,7 +24,7 @@ Test (GPU 0, no model load; `SEED=<n>` changes the random rows, use a new one fo
 
     docker run --rm --gpus device=0 -e DSV41_ENGRAM_INT4=1 -e DSV41_ENGRAM_NVME=1 -e SEED=1 \
       -v $PWD/patched/engram.py:/usr/local/lib/python3.12/dist-packages/vllm/models/deepseek_v41/common/engram.py:ro \
-      -v /mnt/models/dsv41-flash-exl3:/mnt/models/dsv41-flash-exl3:ro -v $PWD:/t:ro \
+      -v /mnt/models/dsv41-flash-1214-exl3:/mnt/models/dsv41-flash-1214-exl3:ro -v $PWD:/t:ro \
       --entrypoint python3 IMAGE -I /t/test_nvme_lookup.py
 
 It checks staged bytes vs `pread`, lookup semantics vs a torch reference, bit-equality with the stock kernel, and graph capture +

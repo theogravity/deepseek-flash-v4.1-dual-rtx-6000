@@ -1,6 +1,6 @@
 # Setup, tuning and troubleshooting
 
-Reference for running DeepSeek V4.1 Flash (Diffbot EXL3 3-bit pack) on two RTX PRO 6000 Blackwell cards with the configuration in
+Reference for running DeepSeek V4.1 Flash 1214 (Diffbot's EXL3 3-bit pack; the 1017 pack runs the same way, see §8) on two RTX PRO 6000 Blackwell cards with the configuration in
 [`../compose/docker-compose.yml`](../compose/docker-compose.yml). Target workload: **up to 6 concurrent agents, 512k max context, compaction
 at 400k.** All numbers were measured on one machine (Threadripper PRO 9965WX, 8×32 GiB DDR5-5600, 246 GiB usable, PCIe 5 NVMe) on
 2026-11-09 (the 2026-11-14 CPU-runtime revision, section 6b, on 2026-11-15, with the GPU settings listed in [BENCHMARKS.md](BENCHMARKS.md)); see [BENCHMARKS.md](BENCHMARKS.md) for methodology.
@@ -27,10 +27,10 @@ If a build script prints nothing and exits 0, check `echo $SHELLOPTS`: an export
 its first line (use `env -u SHELLOPTS bash script.sh`).
 
 ```bash
-hf download diffbot/DeepSeek-V4.1-Flash-EXL3-3bpw-2x-RTX-PRO-6000 --local-dir /mnt/models/dsv41-flash-exl3   # ~322 GiB
-R=/mnt/models/dsv41-flash-exl3/recipe
-BUILD_MEM=24g BUILD_CPUS=12 MAX_JOBS=6 bash $R/docker/build.sh   # recipe image dsv41-flash-1017-exl3-3bpw-sm120, ~10 min
-MAX_JOBS=6 bash $R/kernels/build.sh                              # 5 sm_120 kernels, ~2 min, no GPU
+hf download diffbot/DeepSeek-V4.1-Flash-1214-EXL3-3bpw-2x-RTX-PRO-6000 --local-dir /mnt/models/dsv41-flash-1214-exl3   # 332 GB
+R=/mnt/models/dsv41-flash-1214-exl3/recipe
+BUILD_MEM=24g BUILD_CPUS=12 MAX_JOBS=6 bash $R/docker/build.sh   # recipe image dsv41-flash-1017-exl3-3bpw-sm120 (historical name; same image as the 1017 recipe builds), ~10 min
+MAX_JOBS=6 bash $R/kernels/build.sh                              # 8 sm_120 kernels, ~6 min, no GPU
 bash $R/cpuexp/build.sh                                          # CPU host-expert runtime, ~1 min, built with -march=native for THIS cpu
 bash $R/cpuexp/check_host.sh --bandwidth                         # server stopped; the recipe wants >=180 GB/s (we measured 251.8)
 bash patches/lmcache/build_image.sh                              # derived image with lmcache 0.5.7 (--no-deps)
@@ -80,7 +80,7 @@ What each knob costs (measured):
 - **CPU host experts (`EXL3_CPU_EXPERTS`, `EXL3_CPU_EXPERTS_PREFILL`).** Decode +12–17% vs GPU-only (warm 1/4/6 streams: 258/488/574 vs
   231/427/490 tok/s). CPU prefill was 15–30% *slower*, so it stays off. The pools are 10 cores per rank on a 24-core part (4 CCDs × 6
   cores, one core per CCD left for vLLM); the CPU side is the weak link.
-- **VRAM expert cache (`EXL3_HOST_CACHE=512` with `plan-1017-agent30-c512.json`): do not drop it to grow KV.** With 10 pool cores the CPU
+- **VRAM expert cache (`EXL3_HOST_CACHE=512` with `plan-1214-agent30-c512.json`; the 1017 measurement used the 1017 plan): do not drop it to grow KV.** With 10 pool cores the CPU
   jobs went from ~0.5 ms to ~2.9 ms mean and decode fell 2.3× at 4 streams (149/201/214 vs 258/488/574 tok/s). The recipe's note that the
   cache "matters little with CPU experts" was measured on 42-core pools.
 - **LMCache tiers (`DSV41_LMCACHE_L1_GB`, `_L2_GB`).** Entries are ~1.8 KB per token (60k tokens = 103 MiB on disk), so 48 GiB of RAM holds
@@ -238,3 +238,33 @@ Net on this machine versus the 2026-11-09 setup: 498k cold request 39.9 s vs 41-
 - `--scheduling-policy priority` could keep small requests from queueing behind huge cold prefills; untested.
 - Quality beyond the recipe's suite: no long-horizon agentic evals and no 1M-token quality tests.
 - With more CPU cores per pool, re-test CPU prefill and the VRAM-cache-off + bigger-KV trade.
+
+## 8. The 1214 pack (2026-12-14): what changed and how to switch
+
+Diffbot's [DeepSeek-V4.1-Flash-1214-EXL3-3bpw-2x-RTX-PRO-6000](https://huggingface.co/diffbot/DeepSeek-V4.1-Flash-1214-EXL3-3bpw-2x-RTX-PRO-6000) is the same recipe
+re-made for DeepSeek's 1214 weights (its `recipe/RELEASE_NOTES.md`). What that means for this setup:
+
+| | 1017 pack | 1214 pack | Effect here |
+|---|---|---|---|
+| Weights | `DeepSeek-V4.1-Flash-1017` | `DeepSeek-V4.1-Flash-1214`, all 48 shards differ (332 GB) | new `MODEL_DIR`; the Engram tables are still int4 in shards 47/48 and the NVMe patch finds them through the safetensors index |
+| Serving image | `dsv41-flash-1017-exl3-3bpw-sm120` | the same: the 1214 `docker/build.sh` is byte-identical | no rebuild; the three patched vLLM files in `patches/` apply unchanged (the name is historical) |
+| Host-expert plan | `plan-1017-agent30-c512.json` | `plan-1214-agent30-c512.json`: same 5,296 host experts and 512 cache slots, re-ranked by the 1214 model's routing | `EXL3_HOST_EXPERTS` points at the new file; the plans are not interchangeable |
+| Prompt encoding | 1017 reference | 1214 keeps grounding tokens (`<｜ref｜>`, `<｜box｜>`, ...) inside tool-call arguments as control tokens | the compose file mounts `recipe/patches/vllm/deepseek_v41_encoding.py` over the image's encoder, as the recipe's `serve.sh` does |
+| Kernels, CPU runtime, mounted recipe files | 2026-11-14 revision | the 2026-11-23 revision's sources (two more kernels, `exl3_cpu_speedups3.py`, `moe_runner_glue.py`, `dspark/`, `kv_layout/`); the files this setup mounts are identical to the 1017 pack's | rebuild `kernels/build.sh` and `cpuexp/build.sh` inside the new pack directory (the builds live under `recipe/`); the 2026-11-23 switches are covered in §8b |
+| `sitecustomize.py` | 2026-11-14 | adds the hooks for the 2026-11-23 switches, each off unless its variable is set | mounted from the pack as before |
+| LMCache disk tier | `~/.cache/dsv41-flash-exl3` | `~/.cache/dsv41-flash-1214-exl3` | **must be a separate directory**: entries are keyed by token prefix only, and a tier written by the 1017 weights would be restored for the 1214 weights |
+
+Switching an existing 1017 install:
+
+```bash
+hf download diffbot/DeepSeek-V4.1-Flash-1214-EXL3-3bpw-2x-RTX-PRO-6000 --local-dir /mnt/models/dsv41-flash-1214-exl3   # 332 GB
+R=/mnt/models/dsv41-flash-1214-exl3/recipe
+MAX_JOBS=6 bash $R/kernels/build.sh && bash $R/cpuexp/build.sh      # ~7 min; no image rebuild
+(cd compose && docker compose down)                                  # the 1017 server
+cp -a ~/.cache/dsv41-flash-exl3/{flashinfer,tilelang,torch,triton} ~/.cache/dsv41-flash-1214-exl3/   # optional: reuse the kernel JIT caches (never lmcache/)
+$EDITOR compose/.env                                                 # MODEL_DIR / CACHE_DIR only if you do not use the new defaults
+(cd compose && docker compose up -d)
+```
+
+To keep serving the 1017 pack, check out the [`1017-pack`](../../../tree/1017-pack) tag or set `MODEL_DIR=/mnt/models/dsv41-flash-exl3`, `CACHE_DIR=~/.cache/dsv41-flash-exl3`,
+`EXL3_HOST_EXPERTS=/opt/recipe/plans/plan-1017-agent30-c512.json` and drop the `deepseek_v41_encoding.py` mount (the 1017 recipe does not ship that file).

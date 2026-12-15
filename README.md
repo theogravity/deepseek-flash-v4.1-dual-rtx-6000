@@ -1,8 +1,12 @@
-# DeepSeek V4.1 Flash on 2× RTX PRO 6000 (Blackwell)
+# DeepSeek V4.1 Flash 1214 on 2× RTX PRO 6000 (Blackwell)
 
-How to run [DeepSeek V4.1 Flash](https://huggingface.co/diffbot/DeepSeek-V4.1-Flash-EXL3-3bpw-2x-RTX-PRO-6000) (Diffbot's EXL3 3-bit
-pack) on **two RTX PRO 6000 Blackwell cards**, tuned for **up to 6 concurrent long-context agents** (512k max context, compaction at 400k),
+How to run [DeepSeek V4.1 Flash 1214](https://huggingface.co/diffbot/DeepSeek-V4.1-Flash-1214-EXL3-3bpw-2x-RTX-PRO-6000) (Diffbot's EXL3 3-bit
+pack of DeepSeek's 1214 weights) on **two RTX PRO 6000 Blackwell cards**, tuned for **up to 6 concurrent long-context agents** (512k max context, compaction at 400k),
 with an API key, a RAM + disk prompt cache and measured numbers.
+
+This is the 1214 version of the setup (since 2026-12-14). The 1017 pack ([diffbot/DeepSeek-V4.1-Flash-EXL3-3bpw-2x-RTX-PRO-6000](https://huggingface.co/diffbot/DeepSeek-V4.1-Flash-EXL3-3bpw-2x-RTX-PRO-6000))
+is served by the same image and the same patches; the last commit for it is tagged [`1017-pack`](../../tree/1017-pack). Already running the 1017 pack? See
+[Migrating from the 1017 pack](#migrating-from-the-1017-pack).
 
 ![Qwen 3.8 Flash Next NVFP4 (xhigh) vs DeepSeek 4.1 Flash EXL3 (max), side by side](docs/images/qwen-vs-deepseek.png)
 
@@ -77,12 +81,12 @@ clocks not locked; stock clocks will be slower), PCIe 5 NVMe. Method and caveats
 A fuller, step-by-step version with prerequisite checks, timings and what a healthy boot looks like is in [`docs/INSTALL.md`](docs/INSTALL.md); every knob and the troubleshooting table are in [`docs/TUNING.md`](docs/TUNING.md).
 
 ```bash
-# 1. model + recipe (upstream, not in this repo)
-hf download diffbot/DeepSeek-V4.1-Flash-EXL3-3bpw-2x-RTX-PRO-6000 --local-dir /mnt/models/dsv41-flash-exl3
-R=/mnt/models/dsv41-flash-exl3/recipe
+# 1. model + recipe (upstream, not in this repo; 332 GB)
+hf download diffbot/DeepSeek-V4.1-Flash-1214-EXL3-3bpw-2x-RTX-PRO-6000 --local-dir /mnt/models/dsv41-flash-1214-exl3
+R=/mnt/models/dsv41-flash-1214-exl3/recipe
 # 2. build the recipe image, its kernels and the CPU runtime (run by path, from another directory)
-BUILD_MEM=24g BUILD_CPUS=12 MAX_JOBS=6 bash $R/docker/build.sh
-MAX_JOBS=6 bash $R/kernels/build.sh
+BUILD_MEM=24g BUILD_CPUS=12 MAX_JOBS=6 bash $R/docker/build.sh   # skip if you built it for the 1017 pack: same image
+MAX_JOBS=6 bash $R/kernels/build.sh                              # eight kernels, ~6 min
 bash $R/cpuexp/build.sh
 # 3. derive the LMCache image from it
 bash patches/lmcache/build_image.sh
@@ -95,9 +99,41 @@ curl -s -H "Authorization: Bearer $API_KEY" localhost:8001/v1/models
 bash bench/run_quality.sh                  # the recipe's validation suite, sandboxed
 ```
 
-The patches were generated against the image that the recipe's `docker/build.sh` produced on 2026-11-08 (vLLM nightly `5555a2d8`).
+The patches were generated against the image that the recipe's `docker/build.sh` produced on 2026-11-08 (vLLM nightly `5555a2d8`);
+the 1214 recipe's `docker/build.sh` is byte-identical, so it builds the same image and the patches apply unchanged.
 If the recipe or its pinned vLLM changes, regenerate them with the `apply_patch.py` in each patch directory; they refuse to run if
 the code they patch has moved.
+
+## Migrating from the 1017 pack
+
+If you set this up for the 1017 pack, the image, the three patched vLLM files and the LMCache image are reused. What changes: the checkpoint
+directory, the kernel and CPU-runtime builds (they live inside the pack's `recipe/`), the host-expert plan and one encoder file that the
+compose file now mounts from the recipe, and **the cache directory**. Details and the reasons: [`docs/TUNING.md` §8](docs/TUNING.md#8-the-1214-pack-2026-12-14-what-changed-and-how-to-switch).
+
+```bash
+# 1. the 1214 pack, next to the old one (332 GB; keep the 1017 directory if you want to switch back)
+hf download diffbot/DeepSeek-V4.1-Flash-1214-EXL3-3bpw-2x-RTX-PRO-6000 --local-dir /mnt/models/dsv41-flash-1214-exl3
+R=/mnt/models/dsv41-flash-1214-exl3/recipe
+# 2. kernels and CPU runtime, built into the new recipe/ (no image rebuild: the 1214 docker/build.sh is identical)
+MAX_JOBS=6 bash $R/kernels/build.sh      # eight kernels now, ~6 min
+bash $R/cpuexp/build.sh
+# 3. this repo at the 1214 version, and the server
+git pull                                 # compose/docker-compose.yml: new MODEL_DIR / CACHE_DIR defaults, plan-1214, encoder mount
+(cd compose && docker compose down)      # stops the 1017 server (up to 4 minutes)
+$EDITOR compose/.env                     # only if you had set MODEL_DIR or CACHE_DIR: point them at the NEW directories
+cp -a ~/.cache/dsv41-flash-exl3/{flashinfer,tilelang,torch,triton} ~/.cache/dsv41-flash-1214-exl3/   # optional: kernel JIT caches, saves a few minutes on the first boot
+(cd compose && docker compose up -d)     # ~5 min to healthy
+# 4. check (step 8 of docs/INSTALL.md): the boot log shows "Engram table served from NVMe" four times, bash bench/run_quality.sh passes
+```
+
+- **Never point the 1214 server at the 1017 cache directory.** `CACHE_DIR` holds the LMCache disk tier, which is keyed by token prefix only: a
+  tier written by the 1017 weights would be restored for the 1214 weights without any error. The compose default moved from `~/.cache/dsv41-flash-exl3`
+  to `~/.cache/dsv41-flash-1214-exl3` for that reason; if you override `CACHE_DIR`, use a fresh directory. Copying only the kernel JIT
+  subdirectories (`flashinfer`, `tilelang`, `torch`, `triton`) is safe; `lmcache/` is not.
+- The served model name, the port, the API key and the LiteLLM entry are unchanged, so clients need no change.
+- Going back: `git checkout 1017-pack` (or set `MODEL_DIR=/mnt/models/dsv41-flash-exl3`, `CACHE_DIR=~/.cache/dsv41-flash-exl3`, the 1017 plan, and
+  drop the encoder mount, see TUNING §8), then `docker compose down && docker compose up -d`.
+- Deleting the 1017 pack afterwards: `rm -r /mnt/models/dsv41-flash-exl3 ~/.cache/dsv41-flash-exl3` (322 GiB + the old cache). The images stay.
 
 ## Repo layout
 

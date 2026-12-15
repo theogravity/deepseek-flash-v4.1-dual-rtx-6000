@@ -1,12 +1,17 @@
-# DeepSeek V4.1 Flash (EXL3 3-bit) on two RTX PRO 6000 Blackwell cards, tuned for up to 6 concurrent long-context agents:
-# 512k max context, prefill chunk 8192, 2.77M-token fp8 KV pool, CPU host-experts for decode, Engram tables served from
-# NVMe, LMCache RAM + disk tiers, API-key protected. Full rationale, measurements and a tuning table: ../docs/TUNING.md.
+# DeepSeek V4.1 Flash 1214 (Diffbot's EXL3 3-bit pack, diffbot/DeepSeek-V4.1-Flash-1214-EXL3-3bpw-2x-RTX-PRO-6000) on two
+# RTX PRO 6000 Blackwell cards, tuned for up to 6 concurrent long-context agents: 512k max context, prefill chunk 8192,
+# 2.77M-token fp8 KV pool, CPU host-experts for decode, Engram tables served from NVMe, LMCache RAM + disk tiers, API-key
+# protected. Full rationale, measurements and a tuning table: ../docs/TUNING.md.
 #
 #   cp .env.example .env   # set API_KEY (and MODEL_DIR / CACHE_DIR / GPU_A / GPU_B if they differ from the defaults)
 #   docker compose up -d   # ~5 minutes to healthy; first boot also compiles kernels
 #
-# Prerequisites (see ../README.md): the checkpoint in MODEL_DIR, the recipe image built from its recipe/, the recipe's kernel
-# and cpuexp builds, and the derived LMCache image (patches/lmcache/build_image.sh).
+# Prerequisites (see ../README.md): the 1214 checkpoint in MODEL_DIR, the recipe image built from its recipe/ (the same image
+# as the 1017 pack's recipe builds: docker/build.sh is identical, so an existing image is reused), the recipe's kernel and
+# cpuexp builds, and the derived LMCache image (patches/lmcache/build_image.sh).
+#
+# Switching from the 1017 pack: MODEL_DIR and CACHE_DIR must both change. CACHE_DIR holds the LMCache disk tier, which is keyed
+# by token prefix only, so a tier written by the 1017 weights would be restored (silently, wrongly) for the 1214 weights.
 #
 # Memory (measured, see ../docs/TUNING.md "Host RAM requirements"): vLLM ~77 GiB non-reclaimable + the LMCache RAM tier set below
 # (48 GiB) + OS; estimated minimum ~96-112 GiB, recommended 128 GiB, tested on 246 GiB. The stock recipe needs ~230 GiB without the
@@ -32,19 +37,22 @@ services:
         soft: -1
         hard: -1
     volumes:
-      - ${MODEL_DIR:-/mnt/models/dsv41-flash-exl3}:${MODEL_DIR:-/mnt/models/dsv41-flash-exl3}:ro
-      - ${CACHE_DIR:-${HOME}/.cache/dsv41-flash-exl3}:/root/.cache   # kernel JIT caches + LMCache disk tier
-      - ${MODEL_DIR:-/mnt/models/dsv41-flash-exl3}/recipe:/opt/recipe:ro
-      - ${MODEL_DIR:-/mnt/models/dsv41-flash-exl3}/recipe/patches/vllm/sitecustomize.py:/usr/lib/python3.12/sitecustomize.py:ro
+      - ${MODEL_DIR:-/mnt/models/dsv41-flash-1214-exl3}:${MODEL_DIR:-/mnt/models/dsv41-flash-1214-exl3}:ro
+      - ${CACHE_DIR:-${HOME}/.cache/dsv41-flash-1214-exl3}:/root/.cache   # kernel JIT caches + LMCache disk tier
+      - ${MODEL_DIR:-/mnt/models/dsv41-flash-1214-exl3}/recipe:/opt/recipe:ro
+      - ${MODEL_DIR:-/mnt/models/dsv41-flash-1214-exl3}/recipe/patches/vllm/sitecustomize.py:/usr/lib/python3.12/sitecustomize.py:ro
+      # 1214's prompt encoding (recipe RELEASE_NOTES.md): grounding tokens inside tool-call arguments stay control tokens, as the 1214
+      # reference encoder renders them (v41-1214-arg-grounding.diff, two lines over the image's encoder). The recipe's serve.sh mounts it too.
+      - ${MODEL_DIR:-/mnt/models/dsv41-flash-1214-exl3}/recipe/patches/vllm/deepseek_v41_encoding.py:/usr/local/lib/python3.12/dist-packages/vllm/tokenizers/deepseek_v41_encoding.py:ro
       # Files from the recipe's 2026-11-09 update (HF commit 2205b25; `hf download` again if these are missing - a bind mount of a missing file
       # makes Docker create a directory). Layer skip on placeholder chunks + tokenizer render memo: prefill 6-9% faster. See docs/TUNING.md section 6.
-      - ${MODEL_DIR:-/mnt/models/dsv41-flash-exl3}/recipe/patches/vllm/decoder_replay_layers_skip.py:/usr/local/lib/python3.12/dist-packages/vllm/models/deepseek_v41/decoder_replay_layers.py:ro
-      - ${MODEL_DIR:-/mnt/models/dsv41-flash-exl3}/recipe/patches/vllm/model_state_skip.py:/usr/local/lib/python3.12/dist-packages/vllm/models/deepseek_v41/nvidia/model_state.py:ro
-      - ${MODEL_DIR:-/mnt/models/dsv41-flash-exl3}/recipe/patches/vllm/deepseek_v41_memo.py:/usr/local/lib/python3.12/dist-packages/vllm/tokenizers/deepseek_v41.py:ro
+      - ${MODEL_DIR:-/mnt/models/dsv41-flash-1214-exl3}/recipe/patches/vllm/decoder_replay_layers_skip.py:/usr/local/lib/python3.12/dist-packages/vllm/models/deepseek_v41/decoder_replay_layers.py:ro
+      - ${MODEL_DIR:-/mnt/models/dsv41-flash-1214-exl3}/recipe/patches/vllm/model_state_skip.py:/usr/local/lib/python3.12/dist-packages/vllm/models/deepseek_v41/nvidia/model_state.py:ro
+      - ${MODEL_DIR:-/mnt/models/dsv41-flash-1214-exl3}/recipe/patches/vllm/deepseek_v41_memo.py:/usr/local/lib/python3.12/dist-packages/vllm/tokenizers/deepseek_v41.py:ro
       # Files from the recipe's 2026-11-14 CPU-runtime revision (HF commit b98e, pack HEAD 6110453): the vllm-exl3 plugin module with the prefill host-expert
       # split and the fat-path copy skip, mounted over the image's copy as the recipe's serve.sh does. Rebuild kernels/build.sh (needs xmoe_bulk) AND
       # cpuexp/build.sh after downloading it. See docs/TUNING.md section 6b.
-      - ${MODEL_DIR:-/mnt/models/dsv41-flash-exl3}/recipe/patches/vllm-exl3/exl3_cpu_speedups.py:/usr/local/lib/python3.12/dist-packages/vllm_exl3/exl3.py:ro
+      - ${MODEL_DIR:-/mnt/models/dsv41-flash-1214-exl3}/recipe/patches/vllm-exl3/exl3_cpu_speedups.py:/usr/local/lib/python3.12/dist-packages/vllm_exl3/exl3.py:ro
       # Our patches, mounted over the image's stock files (regenerate with each apply_patch.py if the image changes):
       - ../patches/lmcache/start.sh:/opt/dsv41-lmcache/start.sh:ro
       - ../patches/api-auth/patched/authenticate.py:/usr/local/lib/python3.12/dist-packages/vllm/entrypoints/serve/middleware/authenticate.py:ro
@@ -80,8 +88,9 @@ services:
       EXL3_DO: "1"
       EXL3_DO_MOD: xmoe_do_i8
       # Host-expert plan: the coldest 5,296 experts stay in pinned host RAM; a 512-slot VRAM cache per GPU holds copies of the
-      # host experts decode used most. Do not drop the cache to grow KV (see docs/TUNING.md).
-      EXL3_HOST_EXPERTS: /opt/recipe/plans/plan-1017-agent30-c512.json
+      # host experts decode used most. Do not drop the cache to grow KV (see docs/TUNING.md). The 1214 plan is the 1017 plan's
+      # split re-ranked by the 1214 model's own routing (recipe plans/README.md); it is not interchangeable with the 1017 one.
+      EXL3_HOST_EXPERTS: /opt/recipe/plans/plan-1214-agent30-c512.json
       EXL3_HOST_CACHE: "512"
       EXL3_HOST_CACHE_HOT: "1"
       EXL3_HOST_OVERLAP_SMS: "32"
@@ -159,7 +168,7 @@ services:
     # KV 11 GiB per GPU (recipe 4.25), --api-key, --enable-prefix-caching is vLLM's default, no warmup loop (first requests
     # after boot compile remaining kernels and are slow).
     command: >-
-      serve ${MODEL_DIR:-/mnt/models/dsv41-flash-exl3}
+      serve ${MODEL_DIR:-/mnt/models/dsv41-flash-1214-exl3}
       --tensor-parallel-size 2
       --host 0.0.0.0
       --port 8001

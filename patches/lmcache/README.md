@@ -4,7 +4,7 @@
   so the recipe's torch/NCCL/vLLM stay untouched). Run with `env -u SHELLOPTS bash build_image.sh`.
 - `start.sh` — container entrypoint: starts `lmcache server` (127.0.0.1:5555) beside vLLM, waits for the port, then `exec vllm "$@"`.
   Knobs via compose env: `DSV41_LMCACHE_L1_GB` (RAM tier, 48), `DSV41_LMCACHE_L2_GB` (disk tier, 128), `DSV41_LMCACHE_DIR`
-  (default `/root/.cache/lmcache` = `~/.cache/dsv41-flash-exl3/lmcache`), `DSV41_LMCACHE_WORKERS`. The disk adapter carries an
+  (default `/root/.cache/lmcache` = `~/.cache/dsv41-flash-1214-exl3/lmcache`), `DSV41_LMCACHE_WORKERS`. The disk adapter carries an
   LRU `eviction` block; without it `max_capacity_gb` is not enforced.
 
 The compose service must also: pass `--kv-transfer-config '{"kv_connector":"LMCacheMPConnector","kv_role":"kv_both"}'` to vLLM, leave

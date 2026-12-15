@@ -19,7 +19,7 @@ with: `export API_KEY=...`. Methodology, pitfalls and results: [`../docs/BENCHMA
 - `soak.py [minutes] [seed]` — six workers, mixed request sizes with repeated prompts; samples VRAM / host RAM / LMCache disk every 30 s and reports errors,
   answer correctness, latency and drift.
 - `run_quality.sh` — Diffbot's validation suite (short sweep, tool calls, image, needles ~100k/250k/448k, GSM8K-200 + HumanEval-164 with thinking off).
-  Needs the recipe checkout (`RECIPE`, default `/mnt/models/dsv41-flash-exl3/recipe`). HumanEval code runs through `quality_probe_sandboxed.py`
+  Needs the recipe checkout (`RECIPE`, default `/mnt/models/dsv41-flash-1214-exl3/recipe`). HumanEval code runs through `quality_probe_sandboxed.py`
   (a modified copy of the recipe's probe) in a throwaway no-network container; it uses the recipe image by default (`SANDBOX_IMAGE`).
 - `watch.sh` — logs host RAM, container RSS and VRAM every 5 s and stops the container if available RAM drops below 10 GiB (for first boots that risk a host OOM).
 

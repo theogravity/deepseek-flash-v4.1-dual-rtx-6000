@@ -20,17 +20,17 @@ Tested on: Ubuntu 26.04 (kernel 7.0), NVIDIA driver 615.71.09 (CUDA 13), Docker 
 | Disk | `df -h` for the model dir, Docker's data dir and the cache dir | model **322 GiB**; Docker **~36 GB** (the recipe image is built on the pulled base image and shares its layers; the LMCache image adds ~0.2 GB; plus some build cache); caches up to **128 GiB** (the LMCache disk tier's cap; a few hundred MB of kernel caches). Put the model and cache directories on fast NVMe. |
 | Network | — | GitHub and PyPI/apt (the recipe's image build clones three GitHub repos and installs packages), Docker Hub (base image), Hugging Face (model). The kernel and CPU-runtime builds run offline. |
 
-## 2. Download the model and the recipe (~322 GiB; ~25 min at 250 MB/s)
+## 2. Download the model and the recipe (332 GB; ~25 min at 250 MB/s)
 
 ```bash
-hf download diffbot/DeepSeek-V4.1-Flash-EXL3-3bpw-2x-RTX-PRO-6000 --local-dir /mnt/models/dsv41-flash-exl3
+hf download diffbot/DeepSeek-V4.1-Flash-1214-EXL3-3bpw-2x-RTX-PRO-6000 --local-dir /mnt/models/dsv41-flash-1214-exl3
 ```
 
 The directory holds the checkpoint (48 safetensors shards) **and** the recipe (`recipe/`: Dockerfile-less build scripts, kernels, patches, plans).
-Check: `ls /mnt/models/dsv41-flash-exl3/model-000*-of-00048.safetensors | wc -l` → `48`, `du -sh` ≈ 322 GiB, and `ls /mnt/models/dsv41-flash-exl3/recipe`
+Check: `ls /mnt/models/dsv41-flash-1214-exl3/model-000*-of-00048.safetensors | wc -l` → `48`, `du -sh` ≈ 309 GiB (332 GB), and `ls /mnt/models/dsv41-flash-1214-exl3/recipe`
 shows `docker/ kernels/ cpuexp/ patches/ plans/ serve/ bench/`. The download resumes if interrupted; if throughput drops to ~0 for minutes, stop it and re-run the same command.
 
-Use the path `/mnt/models/dsv41-flash-exl3` or set `MODEL_DIR` in step 7.
+Use the path `/mnt/models/dsv41-flash-1214-exl3` or set `MODEL_DIR` in step 7. Keep the 1017 pack in its own directory if you have it: the two share nothing but the image.
 
 ## 3. Build the recipe image (~10 min)
 
@@ -38,22 +38,26 @@ Run the recipe's scripts **by path from a directory that is not the download** (
 
 ```bash
 cd ~
-R=/mnt/models/dsv41-flash-exl3/recipe
+R=/mnt/models/dsv41-flash-1214-exl3/recipe
 BUILD_MEM=24g BUILD_CPUS=12 MAX_JOBS=6 bash $R/docker/build.sh
 ```
 
 The script pulls the pinned vLLM nightly, applies the recipe's patch series, builds ExLlamaV3 for sm_120 and commits the image
-`dsv41-flash-1017-exl3-3bpw-sm120`. `BUILD_MEM` defaults to 64g; lower values are fine if RAM is tight but too low gets the build container
+`dsv41-flash-1017-exl3-3bpw-sm120` (the name is historical; the 1214 recipe's `docker/build.sh` is identical to the 1017 one, so if you
+built the image for the 1017 pack, skip this step). `BUILD_MEM` defaults to 64g; lower values are fine if RAM is tight but too low gets the build container
 OOM-killed (raise it). The build log should contain `vllm patches ok`, `vllm_exl3 ok` and `exllamav3 ok`, and end with `docker images` listing the new image (~35 GB).
 
 If the script prints nothing and exits 0, check `echo $SHELLOPTS`: an exported `onecmd` option makes every child `bash` stop after its first line; run `env -u SHELLOPTS bash $R/docker/build.sh`.
 
-## 4. Build the kernels and the CPU runtime (~3 min, no GPU needed)
+## 4. Build the kernels and the CPU runtime (~7 min, no GPU needed)
 
 ```bash
-MAX_JOBS=6 bash $R/kernels/build.sh   # expect: built xmoe, xmoe_bulk, xmoe_do, xmoe_do_i8, fp8ar_ext, rowtopk
+MAX_JOBS=6 bash $R/kernels/build.sh   # expect: built xmoe, xmoe_bulk, xmoe_do, xmoe_do_i8, fp8ar_ext, rowtopk, sparse_mla_epilogue, mxfp8_pingpong
 bash $R/cpuexp/build.sh               # expect libcpuexp_rt.so, libcpuexp_gpu.so, bwprobe in $R/cpuexp/build/
 ```
+
+The builds land inside the pack's `recipe/` directory (the compose file mounts it at `/opt/recipe`), so they must be redone for every pack
+directory, even when the image is shared.
 
 Both build inside the image, offline. The CPU runtime is compiled with `-march=native`: **build it on the machine that will run it**.
 Then check the host (stop any running server first, the probe loads the cores for a few seconds):
@@ -74,7 +78,7 @@ It only adds `lmcache==0.5.7` (with `--no-deps`, so the recipe's torch/NCCL/vLLM
 
 ## 6. Check the patches match your image
 
-The compose file also mounts three files from the recipe's `recipe/patches/vllm/` (the 2026-11-09 update, HF commit 2205b25) and `recipe/patches/vllm-exl3/exl3_cpu_speedups.py` (the 2026-11-14 revision, HF commit b98e); if `ls $R/patches/vllm/deepseek_v41_memo.py $R/patches/vllm-exl3/exl3_cpu_speedups.py` reports a missing file, re-run the `hf download` from step 2. After updating an existing pack, redo step 4 (kernels and CPU runtime) before recreating the container.
+The compose file also mounts files from the recipe itself: `recipe/patches/vllm/deepseek_v41_encoding.py` (1214's encoder rule for grounding tokens in tool-call arguments), three files from the 2026-11-09 update and `recipe/patches/vllm-exl3/exl3_cpu_speedups.py` (the 2026-11-14 revision). If `ls $R/patches/vllm/deepseek_v41_encoding.py $R/patches/vllm/deepseek_v41_memo.py $R/patches/vllm-exl3/exl3_cpu_speedups.py` reports a missing file, re-run the `hf download` from step 2. After updating an existing pack, redo step 4 (kernels and CPU runtime) before recreating the container.
 
 The mounted patches were generated against the image the recipe built on 2026-11-08. If your build used a newer recipe commit, regenerate them:
 [TUNING.md §2](TUNING.md#2-rebuild-from-scratch) has the three `docker run ... cat` commands and the two `apply_patch.py` invocations. Each patcher
@@ -90,7 +94,7 @@ $EDITOR compose/.env          # API_KEY (required); MODEL_DIR, CACHE_DIR, GPU_A,
 docker logs -f dsv41-flash-exl3
 ```
 
-`GPU_A` / `GPU_B` are the host indices from step 1 (default 0 and 1). If your cards have a different amount of VRAM, `--kv-cache-memory` in the compose
+`GPU_A` / `GPU_B` are the host indices from step 1 (default 0 and 1). `CACHE_DIR` must be a directory of its own per checkpoint (default `~/.cache/dsv41-flash-1214-exl3`): the LMCache disk tier inside it is keyed by token prefix only, and a tier written by other weights would be restored for these. If your cards have a different amount of VRAM, `--kv-cache-memory` in the compose
 file must be re-derived (TUNING.md §3): it was sized so a 500k-token prefill peaks ~2 GiB under the limit.
 
 **What a healthy boot looks like** (about 5 minutes; the very first boot ~8 because kernels compile and nothing is cached):

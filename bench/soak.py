@@ -38,7 +38,7 @@ def sampler():
     while time.time() < deadline + 5:
         v = subprocess.run(["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits", "-i", "1,2"], capture_output=True, text=True).stdout.split()
         avail = int(subprocess.run(["free", "-m"], capture_output=True, text=True).stdout.splitlines()[1].split()[6])
-        disk = int(subprocess.run(["du", "-sm", os.path.expanduser("~/.cache/dsv41-flash-exl3/lmcache")], capture_output=True, text=True).stdout.split()[0])
+        disk = int(subprocess.run(["du", "-sm", os.path.expanduser("~/.cache/dsv41-flash-1214-exl3/lmcache")], capture_output=True, text=True).stdout.split()[0])
         samples.append((time.time(), max(map(int, v)), avail, disk)); time.sleep(30)
 th = [threading.Thread(target=worker, args=(i,)) for i in range(6)] + [threading.Thread(target=sampler)]
 t0 = time.time(); [t.start() for t in th]; [t.join() for t in th]

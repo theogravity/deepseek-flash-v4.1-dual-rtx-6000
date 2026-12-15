@@ -5,7 +5,7 @@
 # no-network container (quality_probe_sandboxed.py), never on the host. Recipe reference (2x, GPU-only / CPU runtime):
 # GSM8K-200 98.5 / 99.0 %, HumanEval-164 96.3 / 96.3 %, short sweep 11/11, tool calls OK, image 4/4, needles found.
 set -u
-R=${RECIPE:-/mnt/models/dsv41-flash-exl3/recipe}; B=$R/bench; HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+R=${RECIPE:-/mnt/models/dsv41-flash-1214-exl3/recipe}; B=$R/bench; HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 export API_KEY=${API_KEY:?set API_KEY to the key the server was started with}
 export PORT=${PORT:-8001} SERVED_MODEL="${SERVED_MODEL:-DeepSeek V4.1 Flash}" EVALDATA=${EVALDATA:-$HOME/dsv41-evaldata}
 cd /tmp
