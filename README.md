@@ -23,9 +23,9 @@ ran it on 246 GiB.** The stock recipe pins ~230 GiB and does not fit on a 246 Gi
   Entries are only ~1.8 KB per token, so a small RAM tier goes a long way.
 - **CPU host-experts for decode only:** decode +12–17% (prefill on the CPU pools measured 15–30% slower, so it stays off).
 - **Diffbot's 2026-11-09 recipe update, selectively:** its layer skip and tokenizer memo are on (prefill 6-9% faster); thread isolation and the fixed MXFP8 tile are off because
-  they measured slower with the NVMe gather ([ablation](docs/BENCHMARKS.md#prefill)).
+  they measured slower with the NVMe gather ([ablation](docs/BENCHMARKS.md#prefill-1017-pack)).
 - **Diffbot's 2026-11-14 CPU-runtime revision, selectively:** the new `xmoe_bulk` decode kernel, the plugin module and its small prefill/fat-path changes are on (decode +2-3% over the 11-09 setup, which is
-  within noise; a 498k prefill 4% faster; six concurrent 404k 197 s -> 187 s); its Engram-`wkv` replication and mHC overlap are off because a 498k prefill took 1.8x as long with them at our prefill chunk of 8192
+  within noise; a 498k prefill 4% faster; six concurrent 404k 197 s -> 187 s, all on the 1017 pack); its Engram-`wkv` replication and mHC overlap are off because a 498k prefill took 1.8x as long with them at our prefill chunk of 8192
   ([details](docs/TUNING.md#6b-the-cpu-runtime-revision-of-2026-11-14-what-is-on-and-what-is-off)).
 - **Kept the 512-slot VRAM expert cache:** removing it to grow the KV pool made decode 2.3× slower with a 10-core-per-GPU CPU pool.
 - **512k window, 6 sequences, prefill chunk 8192:** a 2.77M-token fp8 KV pool (5.3× a full request, so six 400k sessions stay on the GPU). The smaller chunk frees ~3.2 GiB of
@@ -52,19 +52,22 @@ Hugging Face repo above. Everything here was developed and measured on one machi
 
 ## Results (our machine)
 
-Threadripper PRO 9965WX (24 cores), 8×32 GiB DDR5-5600, two RTX PRO 6000 (96 GB, LACT profile: 600 W limit, GPU P-State 0 clock offset +350 MHz, VRAM P-State 0 offset +4000 MHz, voltage boost 0 %,
-clocks not locked; stock clocks will be slower), PCIe 5 NVMe. Method and caveats in [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
+Threadripper PRO 9965WX (24 cores, CPU socket power cap 225 W), 8×32 GiB DDR5-5600, two RTX PRO 6000 (96 GB, stock clocks, 600 W limit), PCIe 5 NVMe.
+1214 pack, three passes of the same suite on 2026-12-14 (ranges are over the passes). Per-pass table, method and caveats: [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md#1214-pack-current-measured-2026-12-14).
 
 | | |
 |---|---|
-| Single-stream cold prefill (time to first token) | 1.4 s @16k, 5.0 s @60k, 15.7 s @196k, 41.6 s @505k tokens (~12k tok/s at long lengths; [details](docs/BENCHMARKS.md#prefill)) |
-| Single-stream decode (greedy code edits) | ~280 tok/s warm |
-| Aggregate decode, 1 / 4 / 6 streams | ~280 / ~520 / ~555 tok/s |
-| Six concurrent ~404k-token requests (2.4M tokens) | all complete: 187 s cold, 1–4 s when repeated |
-| Restore of a 1M-token prompt evicted from the GPU | 1.9 s from RAM, 2.7 s from disk after a restart (109 s cold) |
+| Single-stream cold prefill (time to first token) | 1.15–1.17 s @16k, 4.24–4.33 s @60k, 13.98–14.15 s @196k, 38.27–39.52 s @505k tokens |
+| Single-stream decode (greedy code edits) | 283–285 tok/s warm |
+| Aggregate decode, 1 / 4 / 6 streams | 283–285 / 588–629 / 638–682 tok/s |
+| Six concurrent ~404k-token requests (2.4M tokens) | all complete: 179–182 s cold, 2 s when repeated |
+| Restore of a 1M-token prompt evicted from the GPU | 1.9 s from RAM, 2.7 s from disk after a restart (109 s cold; 1017 pack, not re-run) |
 | GPU KV pool | 2.77M tokens (5.3× a full 512k request) |
-| Quality (recipe's own suite) | GSM8K-200 98.5 %, HumanEval-164 97.0 % (upstream publishes 97.0–97.6 %), needles to 448k, tools, images |
-| 20-minute soak, six workers | 105 requests, 0 errors, no VRAM drift (run before the 2026-11-09 update, not repeated since) |
+| Quality (recipe's own suite) | GSM8K-200 98.5 %, HumanEval-164 98.2 % (Diffbot publishes 98.5 % / 98.2 %), needles to 448k, tools, images |
+| 20-minute soak, six workers | 105 requests, 0 errors, no VRAM drift (1017 pack, before the 2026-11-09 update; not repeated since) |
+
+On par with or better than the 1017 pack's November numbers (which used GPU clock offsets), at stock GPU clocks; cold prefill depends on the NVMe, CPU headroom
+and the OS page cache ([comparison and why](docs/BENCHMARKS.md#1214-pack-current-measured-2026-12-14)).
 
 ## Requirements
 
@@ -157,7 +160,7 @@ LICENSES/       third-party license texts
 - Under saturation, small requests queue behind huge cold prefills (vLLM schedules FIFO); sessions already decoding are not slowed.
 - Cold prefill is ~10–30% slower than with the recipe's 16384 chunk; that is the price of the larger KV pool (see the tuning table for
   the alternatives, including a 1M-token-window variant).
-- The headline benchmarks are greedy (quality with thinking off, performance at the server's default effort). A separate max-effort run at the model card's sampling (temperature 1.0, top_p 0.95) gave GSM8K 97.5%, HumanEval 98.8%, and ~300 tok/s aggregate on reasoning text because speculative decoding accepts 48% of drafts instead of 81% ([details](docs/BENCHMARKS.md#max-effort-model-card-sampling-benchmaxeffortsh)).
+- The headline benchmarks are greedy (quality with thinking off, performance at the server's default effort). A separate max-effort run on the 1017 pack at the model card's sampling (temperature 1.0, top_p 0.95) gave GSM8K 97.5%, HumanEval 98.8%, and ~300 tok/s aggregate on reasoning text because speculative decoding accepts 48% of drafts instead of 81% ([details](docs/BENCHMARKS.md#max-effort-model-card-sampling-benchmaxeffortsh-1017-pack)).
 - Quality beyond the recipe's suite (GSM8K / HumanEval / needles / tool calls / images) is not measured; there is no long-horizon agentic eval.
 - LMCache's docs list speculative decoding as unvalidated; it works here with the recipe's DSpark head, but you are off the beaten path.
 

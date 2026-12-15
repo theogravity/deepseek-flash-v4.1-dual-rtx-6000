@@ -205,7 +205,7 @@ on `:8001/metrics` (no key needed), before and after a request, or run `bench/cl
 
 Diffbot's HF commit `2205b25` ("CPU runtime about 6% faster on agentic work") adds three vLLM files and four changes that `serve.sh` enables with `CPU_EXPERTS=1`. This setup mounts
 the three files (`decoder_replay_layers_skip.py`, `model_state_skip.py`, `deepseek_v41_memo.py`; layers 20-39 are skipped on placeholder chunks, and tokenizer renders are memoised) and keeps
-two of the update's switches **off**, because the ablation in [BENCHMARKS.md](BENCHMARKS.md#prefill) showed them hurting here:
+two of the update's switches **off**, because the ablation in [BENCHMARKS.md](BENCHMARKS.md#prefill-1017-pack) showed them hurting here:
 
 - `EXL3_CPU_EXPERTS_ISOLATE=0`: isolation pins workers away from the CPU pool cores and squeezes our NVMe Engram gather thread pool (505k prefill +8%).
 - `DS41_MXFP8_TACTIC` left unset (fixed 128x128 CUTLASS tile): tuned for chunk 16384; ~2% slower at 8192.
@@ -268,3 +268,10 @@ $EDITOR compose/.env                                                 # MODEL_DIR
 
 To keep serving the 1017 pack, check out the [`1017-pack`](../../../tree/1017-pack) tag or set `MODEL_DIR=/mnt/models/dsv41-flash-exl3`, `CACHE_DIR=~/.cache/dsv41-flash-exl3`,
 `EXL3_HOST_EXPERTS=/opt/recipe/plans/plan-1017-agent30-c512.json` and drop the `deepseek_v41_encoding.py` mount (the 1017 recipe does not ship that file).
+
+Measured results on the 1214 pack (three passes, quality, comparison with 1017): [BENCHMARKS.md, 1214 pack](BENCHMARKS.md#1214-pack-current-measured-2026-12-14).
+
+## 8b. The CPU-runtime revision of 2026-11-23: not adopted
+
+- The pack ships it (recipe `DS41_CPU_SPEEDUPS=3`: `exl3_cpu_speedups3.py`, `moe_runner_glue.py`, `dspark/`, `kv_layout/`, `sparse_mla_epilogue`, `mxfp8_pingpong`), but the compose file mounts none of its files and stays on the 2026-11-14 revision (§6b).
+- A boot with its bit-exact parts mounted on this image failed at engine start with `RuntimeError: Unknown keyword argument 'out' for operator 'vllm::mm_mxfp8'`: its Pingpong/MXFP8 hook passes `out=` to an op this image's vLLM does not accept. Not investigated further.

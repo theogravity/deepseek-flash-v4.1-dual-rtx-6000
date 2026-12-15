@@ -1,13 +1,15 @@
 # Benchmarks and methodology
 
-Everything below was measured on one machine on 2026-11-09, except the 2026-11-14 revision section and the decode and concurrency numbers, measured on 2026-11-15: Threadripper PRO 9965WX (24 cores, 4 CCDs, AVX-512), 8×32 GiB DDR5-5600
+Two packs were measured on the same machine: the **1214 pack** (current, 2026-12-14, [next section](#1214-pack-current-measured-2026-12-14)) and the **1017 pack**
+(2026-11-09 to 2026-11-15, [history](#1017-pack-history-measured-2026-11-09-to-2026-11-15)). Machine: Threadripper PRO 9965WX (24 cores, 4 CCDs, AVX-512), 8×32 GiB DDR5-5600
 (246 GiB usable), two RTX PRO 6000 Blackwell Workstation cards (97,887 MiB each, peer-to-peer enabled), PCIe 5 NVMe drives, the
 recipe image built from Diffbot's pack (vLLM nightly `5555a2d8`). The scripts are in [`../bench`](../bench); the server is the one in
 [`../compose/docker-compose.yml`](../compose/docker-compose.yml) unless a row says otherwise. Run-to-run noise is real (first passes
 include cache warm-up), so where a number is "warm" it is the second pass.
 
-**GPU settings (LACT, profile "Default"; recorded from a screenshot of one card, assumed identical on the other, and not recorded for the 2026-11-09 runs):** power limit 600/600 W, PowerMizer Auto,
-GPU P-State 0 clock offset +350 MHz, voltage boost 0 %, VRAM P-State 0 clock offset +4000 MHz, GPU and VRAM locked clocks off. Absolute rates here depend on it; stock clocks will be slower.
+**GPU settings:** the 1214 runs used **stock GPU clocks** (no LACT clock offsets, power limit 600/600 W as before). The 1017 runs used the LACT profile "Default" (recorded from a
+screenshot of one card, assumed identical on the other, not recorded for the 2026-11-09 runs): power limit 600/600 W, PowerMizer Auto, GPU P-State 0 clock offset +350 MHz,
+voltage boost 0 %, VRAM P-State 0 clock offset +4000 MHz, locked clocks off. CPU socket power cap 225 W for both.
 
 ## Methodology and pitfalls
 
@@ -26,13 +28,93 @@ GPU P-State 0 clock offset +350 MHz, voltage boost 0 %, VRAM P-State 0 clock off
   - **Performance** (decode, prefill, six-way, mixed, interference, soak, LMCache): no effort or thinking field, so the server default applies: thinking **on** at the
     recipe's default effort (about 50, "high"). Prefill and restore times do not depend on it. Decode rates do: they are for greedy code edits at that default, and
     speculative-decoding acceptance, so speed, will differ at effort 100 or at temperature 1.0.
-  The `effort: max` that `model-cli` sends in real use is benchmarked separately in [Max effort](#max-effort-model-card-sampling-benchmaxeffortsh) below.
+  The `effort: max` that `model-cli` sends in real use is benchmarked separately (1017 pack) in [Max effort](#max-effort-model-card-sampling-benchmaxeffortsh-1017-pack) below.
+- **CPU power cap:** measure with the CPU socket power cap at 225 W (AMD HSMP, `/sys/class/hwmon/hwmon*/power1_cap`). The NVMe Engram gather is CPU-heavy (the package draws
+  ~190–225 W during a long cold prefill), and a lower cap slows long cold prefill substantially.
 - **VRAM peaks** sample `nvidia-smi` once a second (0.5 s for the mixed test) during the run; the margin is against 97,887 MiB.
 - **Quality** (`bench/run_quality.sh`): Diffbot's own validation suite from the recipe. Its HumanEval step executes model-written code, and
   the upstream probe runs it on the host; `bench/quality_probe_sandboxed.py` runs each program in a throwaway container instead (no network,
   read-only root, non-root, no capabilities, memory/pid/CPU caps, with a startup self-test).
 
-## Prefill
+## 1214 pack (current, measured 2026-12-14)
+
+**Configuration:** the compose file of this repo, unchanged from the 1017 setup except for the 1214 pack itself ([TUNING.md §8](TUNING.md#8-the-1214-pack-2026-12-14-what-changed-and-how-to-switch)):
+
+- 512k window, 6 sequences, prefill chunk 8192, KV 11 GiB per GPU (pool 2,769,546 tokens), DSpark k=5.
+- CPU host experts for decode only, Engram tables on NVMe with the default 32 gather threads, LMCache 48 GiB RAM + 128 GiB disk.
+- Image from the recipe's `docker/build.sh` (vLLM nightly `5555a2d8`), host-expert plan `plan-1214-agent30-c512.json`, the 1214 encoder file mounted.
+- Host: CPU socket power cap 225 W; GPUs at **stock clocks** (no LACT clock offsets; power limit as before).
+
+**Performance, three passes of the same suite** (`bench/decode_bench2.py`, `bench/lmc_ask.py`, `bench/long_prefill.py`, `bench/six400.py`; a fresh seed for every cold prompt in every pass).
+"Cold" means the prompt was not cached; the OS page cache was partly warm: each pass started with ~29–30 GiB of each 51.6 GiB Engram shard (files 47/48) resident from earlier runs.
+
+| | Pass 1 | Pass 2 | Pass 3 |
+|---|---|---|---|
+| Decode, warm, 1 / 4 / 6 streams, tok/s | 285 / 629 / 653 | 283 / 588 / 638 | 284 / 608 / 682 |
+| Cold TTFT, 16k / 60k tokens | 1.16 / 4.33 s | 1.15 / 4.27 s | 1.17 / 4.24 s |
+| Cold TTFT, 196k / 505k tokens | 14.08 / 38.27 s | 13.98 / 38.69 s | 14.15 / 39.52 s |
+| One ~498k-token cold request, total time (`long_prefill.py`) | 37.6 s | 39.3 s | 38.5 s |
+| Peak VRAM during it (of 97,887 MiB) | 95,894 MiB | 95,896 MiB | 95,896 MiB |
+| Six concurrent ~404k-token cold requests (2.42M tokens) | 179 s | 179 s | 182 s |
+| The same six repeated | 2 s | 2 s | 2 s |
+
+**Fully cold Engram shards** (page cache dropped before boot; 2 samples, the first from an empty cache, the second partly warmed by the first):
+
+| | 60k TTFT | 196k TTFT | 505k TTFT | ~498k request, total |
+|---|---|---|---|---|
+| Sample 1 | 5.0 s | 15.0 s | 39.0 s | 38.9 s |
+| Sample 2 | 4.2 s | 13.9 s | 38.3 s | 38.4 s |
+
+**Quality** (pass 1, `bench/run_quality.sh`, greedy, thinking off; Diffbot's published numbers for the 1214 pack in parentheses):
+
+| Check | Result |
+|---|---|
+| GSM8K first 200 | **197/200 = 98.5 %** (98.5 %) |
+| HumanEval 164 (sandboxed) | **161/164 = 98.2 %** (98.2 %) |
+| Short-context sweep | 11/11 |
+| Tool calls | OK |
+| Image input | 4/4 |
+| Needles at ~100k / ~249k / ~448k tokens | all found |
+
+**Controls run the same day:**
+
+- **1017 vs 1214 pack, prefill:** identical image, config and host state, cold shards: the same prefill times within noise, so the pack has no effect on prefill. Decode was not compared same-day, so no pack difference in decode is claimed.
+- **Engram gather threads** (`DSV41_ENGRAM_NVME_THREADS`) 32 vs 128: no measurable difference; the default stays 32.
+
+**Compared with the 1017 pack's November numbers** ([history below](#1017-pack-history-measured-2026-11-09-to-2026-11-15); those ran at 225 W too, but with GPU offsets of +350 MHz core / +4000 MHz VRAM):
+the 1214 setup at stock GPU clocks is **on par or better** on every row.
+
+| | 1017 pack (November, GPU offsets) | 1214 pack (passes 1–3, stock clocks) |
+|---|---|---|
+| Warm decode, 1 / 4 / 6 streams, tok/s | 282 / 518 / 557 | 283–285 / 588–629 / 638–682 |
+| Cold TTFT, 505k tokens | 41.6 s | 38.27–39.52 s |
+| One ~498k-token cold request, total | 39.9 s | 37.6–39.3 s |
+| Six concurrent ~404k cold | 187 s | 179–182 s |
+
+**Compared with Diffbot's model card for 1214** (their 9995WX host, cards at Max-Q 300 W, 1M window, CPU runtime; different prompts, so indicative only):
+
+| | Model card | Here |
+|---|---|---|
+| Decode, 1 session | 309.2 tok/s (agentic); 247.3 tok/s at 46K | 283–285 tok/s (greedy code edits on a 25.6k prefix) |
+| Fresh prefill | 15,016 tok/s at 40K | 4.24–4.33 s TTFT at 60k (chunk 8192) |
+| GSM8K-200 / HumanEval | 98.5 % / 98.2 % | 98.5 % / 98.2 % |
+| KL, agentic | 0.0068 | not measured |
+
+**Why cold prefill depends on the NVMe, the CPU and the page cache:**
+
+- A cold 196k prompt reads ~28 GiB of Engram rows from NVMe, as ~7.4M random 4 KiB reads.
+- Those reads run on host threads inside a CUDA host function, so prefill speed depends on the NVMe and on CPU headroom for those threads (see the power cap in [Methodology](#methodology-and-pitfalls)).
+- The OS page cache makes repeats faster: use fresh seeds and record the page-cache state of shards 47/48 next to every cold number.
+
+Not re-run on the 1214 pack: the LMCache restore times, the max-effort run, the CPU-expert A/B, the prefix-cache tests and the 20-minute soak (all in the 1017 history below).
+Diffbot's 2026-11-23 CPU-runtime revision is not used; why: [TUNING.md §8b](TUNING.md#8b-the-cpu-runtime-revision-of-2026-11-23-not-adopted).
+
+## 1017 pack (history, measured 2026-11-09 to 2026-11-15)
+
+Everything in this part ran on the 1017 pack ([diffbot/DeepSeek-V4.1-Flash-EXL3-3bpw-2x-RTX-PRO-6000](https://huggingface.co/diffbot/DeepSeek-V4.1-Flash-EXL3-3bpw-2x-RTX-PRO-6000)),
+measured on 2026-11-09, except the 2026-11-14 revision rows and the decode and concurrency numbers (2026-11-15). Only the rows above were re-measured on 1214.
+
+### Prefill (1017 pack)
 
 All prompts are random "codeNNNNN" words (~3.1 tokens per word) with a needle at the start, greedy, a fresh seed per cold measurement. Two kinds of
 numbers appear below and should not be mixed: **TTFT** (`bench/lmc_ask.py`, time to the first streamed token, which is the prefill plus one token) and
@@ -116,11 +198,11 @@ below). That work runs on a side stream and overlaps compute; it is why prefill 
 Reproduce: `python3 -I bench/lmc_ask.py <words> <seed>` with `<words>` = 5000 (~16k tokens), 19000 (~60k), 62000 (~196k), 160000 (~505k) and a new seed each time; `python3 -I bench/long_prefill.py 160000 <seed>`
 for the VRAM-sampled run; `python3 -I bench/six400.py 800 128000` for the concurrent test.
 
-## Decode
+### Decode (1017 pack)
 
 Single stream, greedy code edits on the 25.6k warm prefix: **~280 tok/s warm** (185 on the first pass). Aggregate decode at 1 / 4 / 6 streams is in the next section.
 
-## Concurrency
+### Concurrency (1017 pack)
 
 Aggregate decode, warm second pass, final configuration (2026-11-14 revision): **1 / 4 / 6 streams = 282 / 518 / 557 tok/s** (first pass 185 / 395 / 548; 2026-11-09 setup: 274 / 508 / 541).
 
@@ -137,7 +219,7 @@ A ~295k-token cold prefill does not slow sessions that are already decoding: thr
 while the prefill ran alongside (28 s). Under saturation, however, *new* small requests wait behind big prefills (FIFO scheduling): in the
 soak below, the median for a ~6k-token prompt was 54 s.
 
-## CPU host-expert runtime (A/B, same server otherwise)
+### CPU host-expert runtime (A/B, same server otherwise)
 
 | | 1 stream | 4 streams | 6 streams |
 |---|---|---|---|
@@ -152,7 +234,7 @@ CPU experts also for **prefill** (`EXL3_CPU_EXPERTS_PREFILL=1`) were slower: 16k
 Removing the 512-slot VRAM expert cache (to give VRAM to the KV pool) made the CPU jobs ~5× slower (mean 2.9 ms vs ~0.5 ms) and decode
 149 / 201 / 214 tok/s at 1 / 4 / 6 streams, so the cache stays.
 
-## LMCache (RAM 48 GiB + disk 128 GiB)
+### LMCache (RAM 48 GiB + disk 128 GiB)
 
 | Case | Time to first token |
 |---|---|
@@ -166,7 +248,7 @@ Removing the 512-slot VRAM expert cache (to give VRAM to the KV pool) made the C
 Entries are ~1.8 KB per token (a 60k-token prompt wrote 103 MiB; ~12M tokens of test prompts occupied 21 GiB on disk). The restored 60k-token output was identical to the cold run, and restored 1M-token prompts returned the correct needle. With LMCache on and `expandable_segments` off, the 1M-token cold prefill is ~109 s (9.3k tok/s) versus
 92.7 s (10.8k tok/s) for the earlier no-LMCache configuration.
 
-## Prefix-cache behaviour
+### Prefix-cache behaviour
 
 `bench/prefix_demo.py` (60k tokens, one run, time to first token; a new seed gives different absolute numbers):
 
@@ -181,7 +263,7 @@ B is a near-complete hit, C reuses the first half and recomputes the rest, and D
 the Engram rows for the unchanged text were already in the OS page cache from A (this is our interpretation; the ~3.6 s difference is consistent with the 0.4–0.5 s per layer per
 16k chunk gather cost measured below). How the caches work and what follows for agent prompts: [TUNING.md §4b](TUNING.md#4b-caching-what-is-reused-and-what-is-not).
 
-## Prefix-cache hit rate in real Claude Code sessions
+### Prefix-cache hit rate in real Claude Code sessions
 
 `bench/claude_code_cache.py` runs real `claude -p` turns (Claude Code 2.1.296, read-only tools, no MCP servers) through LiteLLM into this server and reads vLLM's
 `prompt_tokens_by_source_total` counters around each turn. One conversation resumed turn by turn, then a brand-new session in the same directory (so it shares the system prompt and tool
@@ -219,7 +301,7 @@ after the fix: 19,968 of 25,806 tokens (77%, the maximum possible there), 25,728
 
 Mechanism and fix: [TUNING.md §4b](TUNING.md#4b-caching-what-is-reused-and-what-is-not).
 
-## Max effort, model-card sampling (`bench/maxeffort.sh`)
+### Max effort, model-card sampling (`bench/maxeffort.sh`) (1017 pack)
 
 Settings: thinking on, `reasoning_effort=max`, temperature 1.0, top_p 0.95 (what the model card's results use). Everything above ran greedy at the default effort
 (see Methodology), so this is the run closest to how the model is used from an agent harness.
@@ -253,7 +335,7 @@ problems of noise either way; the thinking-off numbers below are greedy):
 - Thinking on is not a quality loss here: GSM8K is 2 problems lower, HumanEval 4 problems higher. The five GSM8K misses were sampled-answer errors, not truncations.
 - The model card's other settings (1M window, 256k+ output) were not tested; our cap here was 32k.
 
-## Engram-on-NVMe micro-benchmark (`patches/engram-nvme/test_nvme_lookup.py`)
+### Engram-on-NVMe micro-benchmark (`patches/engram-nvme/test_nvme_lookup.py`)
 
 Rows drawn at random from the whole 384M-row table (cold), one layer, one rank, torch intra-op threads set to 1 as in serving:
 
@@ -267,7 +349,7 @@ In serving, the first version made prefill run at ~1–1.4k tok/s (the gather ra
 ~10k tok/s. The same test on a copy of the shards on a different PCIe-5 NVMe drive was 35–45% slower (0.67–0.81 s vs 0.49–0.56 s per 16k
 chunk with fresh rows on both).
 
-## Quality
+### Quality (1017 pack)
 
 Diffbot's suite, via `bench/run_quality.sh` on this setup (their published numbers in parentheses, GPU-only / CPU-runtime):
 
@@ -283,14 +365,14 @@ Diffbot's suite, via `bench/run_quality.sh` on this setup (their published numbe
 So the Engram patch, LMCache, the CPU runtime and the auth patch did not move these numbers. Not measured: long-horizon agentic evals,
 quality at 1M tokens, anything outside this suite.
 
-## Soak (`bench/soak.py 20`)
+### Soak (`bench/soak.py 20`) (1017 pack)
 
 Six workers submitting continuously for 20 minutes with prompts of ~6k, ~90k and ~390–420k tokens (40 distinct prompts per size so the GPU and
 LMCache caches churn), final configuration: **105 requests, 0 errors, 0 wrong answers.** VRAM max 96,206 MiB and identical at the first and last
 sample; host RAM available 107 → 105 GiB; container healthy throughout; LMCache disk grew 23 → 47 GiB. Median latency: ~54 s for ~6k-token
 prompts, ~73 s for ~90k, ~73–103 s for 380–420k-token prompts (queueing behind big prefills).
 
-## The failure that started this
+### The failure that started this
 
 Stock recipe on this 246 GiB host, first boot: the kernel logged a global OOM (`constraint=CONSTRAINT_NONE`) and killed a `VLLM::Worker_TP`
 holding ~35 GB anonymous and ~75 GB shared/pinned memory, about a minute into loading, with the container at ~213 GiB. With the Engram patch the

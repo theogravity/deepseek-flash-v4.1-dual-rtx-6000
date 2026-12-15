@@ -116,7 +116,7 @@ code -H "x-api-key: $API_KEY" localhost:8001/v1/models                # 200  (th
 code localhost:8001/health                                            # 200  (open, used by the healthcheck)
 curl -s -H "Authorization: Bearer $API_KEY" -H 'Content-Type: application/json' localhost:8001/v1/chat/completions \
   -d '{"model":"DeepSeek V4.1 Flash","max_tokens":400,"messages":[{"role":"user","content":"What is 17*23? Just the number."}]}'
-bash bench/run_quality.sh      # the recipe's suite: expect sweep 11/11, tools OK, image OK, needles found, GSM8K ~98.5 %, HumanEval ~96 %
+bash bench/run_quality.sh      # the recipe's suite: expect sweep 11/11, tools OK, image OK, needles found, GSM8K ~98.5 %, HumanEval ~98 %
 ```
 
 **Using Claude Code (or another client that sends `system` messages inside the conversation)?** Put LiteLLM in front and install
