@@ -1,0 +1,1466 @@
+diff --git a/vllm/entrypoints/generate/base/protocol.py b/vllm/entrypoints/generate/base/protocol.py
+index de8815afb2..1bd7ea8485 100644
+--- a/vllm/entrypoints/generate/base/protocol.py
++++ b/vllm/entrypoints/generate/base/protocol.py
+@@ -302,6 +302,8 @@ class FunctionDefinition(OpenAIBaseModel):
+     parameters: dict[str, Any] | None = None
+     strict: bool | None = None
+     defer_loading: bool | None = None
++    # Tool namespace (see ChatCompletionToolsParam.namespace).
++    namespace: str | dict[str, Any] | None = None
+ 
+     @model_serializer(mode="wrap")
+     def _serialize(self, handler):
+@@ -311,6 +313,8 @@ class FunctionDefinition(OpenAIBaseModel):
+             data.pop("strict", None)
+         if self.defer_loading is None:
+             data.pop("defer_loading", None)
++        if self.namespace is None:
++            data.pop("namespace", None)
+         return data
+ 
+ 
+diff --git a/vllm/entrypoints/openai/chat_completion/protocol.py b/vllm/entrypoints/openai/chat_completion/protocol.py
+index 1906ee38fc..2834ccade9 100644
+--- a/vllm/entrypoints/openai/chat_completion/protocol.py
++++ b/vllm/entrypoints/openai/chat_completion/protocol.py
+@@ -234,6 +234,8 @@ class ChatCompletionToolsParam(OpenAIBaseModel):
+     type: Literal["function"] = "function"
+     function: FunctionDefinition
+     defer_loading: bool | None = None
++    # Tool namespace (a name or {name, description}); the DS4.1 encoder renders it as "ns::name" (VLLM_DS41_NAMESPACES).
++    namespace: str | dict[str, Any] | None = None
+ 
+     @model_validator(mode="after")
+     def _propagate_defer_loading(self) -> "ChatCompletionToolsParam":
+@@ -247,6 +249,8 @@ class ChatCompletionToolsParam(OpenAIBaseModel):
+         data = {k: v for k, v in data.items() if k in type(self).model_fields}
+         if self.defer_loading is None:
+             data.pop("defer_loading", None)
++        if self.namespace is None:
++            data.pop("namespace", None)
+         return data
+ 
+ 
+diff --git a/vllm/entrypoints/serve/middleware/authenticate.py b/vllm/entrypoints/serve/middleware/authenticate.py
+index e105a731f0..f83e3b17e7 100644
+--- a/vllm/entrypoints/serve/middleware/authenticate.py
++++ b/vllm/entrypoints/serve/middleware/authenticate.py
+@@ -29,19 +29,23 @@ class AuthenticationMiddleware:
+         self.api_tokens = [hashlib.sha256(t.encode("utf-8")).digest() for t in tokens]
+ 
+     def verify_token(self, headers: Headers) -> bool:
++        # Patched (patches/api-auth): also accept the Anthropic-style `x-api-key` header, which LiteLLM's
++        # anthropic/ provider sends, in addition to `Authorization: Bearer <key>`.
++        candidates = []
+         authorization_header_value = headers.get("Authorization")
+-        if not authorization_header_value:
+-            return False
+-
+-        scheme, _, param = authorization_header_value.partition(" ")
+-        if scheme.lower() != "bearer":
+-            return False
+-
+-        param_hash = hashlib.sha256(param.encode("utf-8")).digest()
++        if authorization_header_value:
++            scheme, _, param = authorization_header_value.partition(" ")
++            if scheme.lower() == "bearer":
++                candidates.append(param)
++        x_api_key = headers.get("x-api-key")
++        if x_api_key:
++            candidates.append(x_api_key)
+ 
+         token_match = False
+-        for token_hash in self.api_tokens:
+-            token_match |= secrets.compare_digest(param_hash, token_hash)
++        for candidate in candidates:
++            param_hash = hashlib.sha256(candidate.encode("utf-8")).digest()
++            for token_hash in self.api_tokens:
++                token_match |= secrets.compare_digest(param_hash, token_hash)
+ 
+         return token_match
+ 
+diff --git a/vllm/model_executor/kernels/linear/mxfp8/flashinfer.py b/vllm/model_executor/kernels/linear/mxfp8/flashinfer.py
+index 5af430ca0f..8fdff149bb 100644
+--- a/vllm/model_executor/kernels/linear/mxfp8/flashinfer.py
++++ b/vllm/model_executor/kernels/linear/mxfp8/flashinfer.py
+@@ -127,6 +127,13 @@ class FlashInferCutlassMxfp8LinearKernel(Mxfp8LinearKernel):
+         N = layer.output_size_per_partition
+ 
+         qa = as_quantized_activation(x, self.input_quant_key())
++        # SM120 recipe (sm120-fixes): empty batches return an empty result instead of reaching the kernel.
++        if (qa.orig_shape if qa is not None else x.shape)[0] == 0:
++            return torch.empty(
++                (0, layer.output_size_per_partition),
++                device=weight.device,
++                dtype=qa.orig_dtype if qa is not None else layer.params_dtype,
++            )
+         if qa is not None:
+             input_mxfp8, input_scale = qa.data, qa.scale
+             out_dtype, input_shape = qa.orig_dtype, qa.orig_shape
+@@ -217,6 +224,13 @@ class FlashInferCutedslMxfp8LinearKernel(Mxfp8LinearKernel):
+         N = layer.output_size_per_partition
+ 
+         qa = as_quantized_activation(x, self.input_quant_key())
++        # SM120 recipe (sm120-fixes): empty batches return an empty result instead of reaching the kernel.
++        if (qa.orig_shape if qa is not None else x.shape)[0] == 0:
++            return torch.empty(
++                (0, layer.output_size_per_partition),
++                device=weight.device,
++                dtype=qa.orig_dtype if qa is not None else layer.params_dtype,
++            )
+         if qa is not None:
+             input_mxfp8, input_scale = qa.data, qa.scale
+             out_dtype, input_shape = qa.orig_dtype, qa.orig_shape
+diff --git a/vllm/model_executor/layers/quantization/utils/mxfp8_utils.py b/vllm/model_executor/layers/quantization/utils/mxfp8_utils.py
+index 8598b647b7..62475cde30 100644
+--- a/vllm/model_executor/layers/quantization/utils/mxfp8_utils.py
++++ b/vllm/model_executor/layers/quantization/utils/mxfp8_utils.py
+@@ -298,6 +298,9 @@ def _mxfp8_e4m3_quantize_impl(
+     is_sf_swizzled_layout: bool = False,
+     alignment: int = 0,
+ ) -> tuple[torch.Tensor, torch.Tensor]:
++    if x.numel() == 0:
++        return mxfp8_e4m3_quantize_fake(x, is_sf_swizzled_layout, alignment)
++
+     from vllm.platforms import current_platform
+ 
+     flashinfer_mxfp8_quantize = _flashinfer_mxfp8_quantize()
+diff --git a/vllm/model_executor/model_loader/ep_weight_filter.py b/vllm/model_executor/model_loader/ep_weight_filter.py
+index c83d21d62e..58bb17fa08 100644
+--- a/vllm/model_executor/model_loader/ep_weight_filter.py
++++ b/vllm/model_executor/model_loader/ep_weight_filter.py
+@@ -65,6 +65,13 @@ def compute_local_expert_ids(
+         raise ValueError(f"Unknown expert placement strategy: {placement}")
+ 
+ 
++import os as _os_nvme
++
++# DSV41_ENGRAM_NVME=1: the Engram tables are read from the shards on demand
++# (see models/deepseek_v41/common/engram.py), so never load them into host RAM.
++_ENGRAM_NVME_SKIP = _os_nvme.environ.get("DSV41_ENGRAM_NVME", "0") == "1"
++
++
+ def compute_eplb_local_expert_ids(
+     num_experts: int,
+     num_redundant_experts: int,
+@@ -105,6 +112,10 @@ def should_skip_weight(
+ ) -> bool:
+     """Return `True` if *weight_name* is an expert weight that does not
+     belong to the local rank and should be skipped during loading."""
++    if _ENGRAM_NVME_SKIP and weight_name.endswith(
++        (".engram.embed.weight", ".engram.embed.scale")
++    ):
++        return True
+     if local_expert_ids is None:
+         return False
+     eid = parse_expert_id(weight_name)
+diff --git a/vllm/models/deepseek_v41/attention.py b/vllm/models/deepseek_v41/attention.py
+index 5dc7437cef..48f36bf669 100644
+--- a/vllm/models/deepseek_v41/attention.py
++++ b/vllm/models/deepseek_v41/attention.py
+@@ -1309,7 +1309,9 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
+         # use natural element-size pages.
+         uses_fp8_ds_mla_layout = self.kv_cache_dtype in ("fp8_ds_mla", "nvfp4_ds_mla")
+         return MLAAttentionSpec(
+-            block_size=vllm_config.cache_config.block_size,
++            # SM120 recipe (sm120-fixes, #57028): ratio-1 and ratio-2 layers use 64- and 128-token pages so each page
++            # carries at least 64 kernel states, keeping any larger configured page width.
++            block_size=max(vllm_config.cache_config.block_size, 64 * self.compress_ratio),
+             num_kv_heads=1,
+             max_tp_shards=1,
+             head_size=self.head_dim,
+@@ -1381,7 +1383,9 @@ class DeepseekV4IndexerCache(torch.nn.Module, AttentionLayerBase):
+             576 if uses_fp8_ds_mla_layout and not _use_v41_mxfp8_kv_record() else 512
+         )
+         spec = MLAAttentionSpec(
+-            block_size=self.cache_config.block_size,
++            # SM120 recipe: same page rule as the main compressed cache -- the indexer page shares its physical block,
++            # so ratio-2 layers need 128-token pages too (DeepGEMM FP8 paged MQA on arch 12 requires 64 states a page).
++            block_size=max(self.cache_config.block_size, 64 * self.compress_ratio),
+             num_kv_heads=1,
+             max_tp_shards=1,
+             head_size=self.head_dim,
+diff --git a/vllm/models/deepseek_v41/common/engram.py b/vllm/models/deepseek_v41/common/engram.py
+index 6d52bf0b35..e1c60988f8 100644
+--- a/vllm/models/deepseek_v41/common/engram.py
++++ b/vllm/models/deepseek_v41/common/engram.py
+@@ -1015,6 +1015,275 @@ def _allocate_huge_page_storage(num_bytes: int) -> torch.Tensor | None:
+     return tensor
+ 
+ 
++# 2026-09-28: DSV41_ENGRAM_INT4=1 serves Engram tables re-encoded by convert_engram_int4.py: packed int4 rows
++# (nibble = q + 8, two per byte) with fp16 per-32 scales. 144 B/row instead of 264 -> ~45% less pinned host RAM.
++_ENGRAM_INT4 = os.environ.get("DSV41_ENGRAM_INT4", "0") == "1"
++
++
++@triton.jit
++def _engram_lookup_int4_kernel(
++    weight,
++    scales,
++    ids,
++    out,
++    vocab_start,
++    vocab_end,
++    num_rows,
++    ids_stride_t,
++    ids_stride_h,
++    HEAD_START: tl.constexpr,
++    LOCAL_HEADS: tl.constexpr,
++    TOTAL_HEADS: tl.constexpr,
++    DIM: tl.constexpr,
++    QUANT_BLOCK: tl.constexpr,
++    BLOCK_R: tl.constexpr,
++    GRID,
++):
++    """int4 twin of _engram_lookup_kernel: gather packed rows + fp16 block scales, write bf16."""
++    cols = tl.arange(0, DIM)
++    scale_cols = cols // QUANT_BLOCK
++    for base in tl.range(tl.program_id(0) * BLOCK_R, num_rows, GRID * BLOCK_R):
++        rows = base + tl.arange(0, BLOCK_R)
++        valid = rows < num_rows
++        head = HEAD_START + rows % LOCAL_HEADS
++        token = (rows // LOCAL_HEADS).to(tl.int64)
++        index = tl.load(
++            ids + token * ids_stride_t + head * ids_stride_h,
++            mask=valid & (head < TOTAL_HEADS),
++            other=-1,
++        ).to(tl.int64)
++        owned = valid & (head < TOTAL_HEADS)
++        owned &= (index >= vocab_start) & (index < vocab_end)
++        local = tl.where(owned, index - vocab_start, 0)
++        packed = tl.load(
++            weight + local[:, None] * (DIM // 2) + (cols // 2)[None, :],
++            mask=owned[:, None],
++            other=136,  # 0x88 -> both nibbles decode to 0
++        ).to(tl.int32)
++        nib = (packed >> ((cols % 2) * 4)[None, :]) & 0xF
++        scale = tl.load(
++            scales + local[:, None] * (DIM // QUANT_BLOCK) + scale_cols[None, :],
++            mask=owned[:, None],
++            other=0.0,
++        ).to(tl.float32)
++        tl.store(
++            out + rows[:, None] * DIM + cols[None, :],
++            ((nib - 8).to(tl.float32) * scale).to(tl.bfloat16),
++            mask=valid[:, None],
++        )
++
++
++# DSV41_ENGRAM_NVME=1: serve the int4 Engram tables straight from the checkpoint
++# shards (mmap, never pinned) instead of holding them in pinned host RAM.
++#
++# CUDA-graph friendly: decode runs as one FULL graph, so nothing here may sync the host.
++# A lookup is  D2H ids -> pinned | host node: gather rows from NVMe into pinned staging |
++# H2D staging -> GPU | the stock int4 kernel on that compact table.  All shapes and kernel
++# arguments depend only on the token count, so graphs capture and replay it unchanged.
++_ENGRAM_NVME = os.environ.get("DSV41_ENGRAM_NVME", "0") == "1"
++# Up to this many unique rows per lookup get one WILLNEED hint each so the NVMe sees a deep
++# queue; bigger batches are gathered by _NVME_THREADS threads faulting in parallel.
++_NVME_WILLNEED_MAX_ROWS = int(os.environ.get("DSV41_ENGRAM_NVME_WILLNEED_MAX", "1024"))
++_NVME_THREADS = int(os.environ.get("DSV41_ENGRAM_NVME_THREADS", "32"))
++
++_HOSTFN = ctypes.CFUNCTYPE(None, ctypes.c_void_p)
++_HOST_SLOTS: list = [None]  # slot 0 unused: ctypes hands a NULL void* to Python as None
++_CUDART = None
++
++
++def _host_trampoline(slot):
++    try:
++        _HOST_SLOTS[slot]()
++    except BaseException:
++        import sys
++        import traceback
++
++        traceback.print_exc()
++        sys.stderr.flush()
++        # Stale staging rows would silently corrupt generations; die loudly instead.
++        os._exit(70)
++
++
++_HOST_TRAMPOLINE = _HOSTFN(_host_trampoline)
++
++
++def _launch_host_slot(slot: int) -> None:
++    """Enqueue (or, under stream capture, add a graph host node for) _HOST_SLOTS[slot]."""
++    global _CUDART
++    if _CUDART is None:
++        lib = None
++        for name in ("libcudart.so.13", "libcudart.so.12", "libcudart.so"):
++            try:
++                lib = ctypes.CDLL(name)
++                break
++            except OSError:
++                continue
++        if lib is None:
++            raise RuntimeError("libcudart not found (needed for cudaLaunchHostFunc)")
++        lib.cudaLaunchHostFunc.argtypes = [ctypes.c_void_p, _HOSTFN, ctypes.c_void_p]
++        lib.cudaLaunchHostFunc.restype = ctypes.c_int
++        _CUDART = lib
++    err = _CUDART.cudaLaunchHostFunc(
++        torch.cuda.current_stream().cuda_stream, _HOST_TRAMPOLINE, slot
++    )
++    if err != 0:
++        raise RuntimeError(f"cudaLaunchHostFunc failed with CUDA error {err}")
++
++
++class _NvmeEngramTable:
++    """One layer's int4 Engram table, read row-wise from its safetensors shards."""
++
++    def __init__(
++        self,
++        model_dir: str,
++        layer_id: int,
++        dim: int,
++        block_size: int,
++        *,
++        max_tokens: int,
++        local_heads: int,
++        total_heads: int,
++        device: torch.device,
++    ) -> None:
++        import json
++
++        with open(os.path.join(model_dir, "model.safetensors.index.json"), encoding="utf-8") as fh:
++            weight_map = json.load(fh)["weight_map"]
++        self.dim = dim
++        self.sb = dim // block_size
++        self._keep: list = []
++        self.w_fd, self.w_base, self.w = self._map(
++            model_dir, weight_map, f"layers.{layer_id}.engram.embed.weight", np.uint8, (dim // 2,)
++        )
++        self.s_fd, self.s_base, self.s = self._map(
++            model_dir, weight_map, f"layers.{layer_id}.engram.embed.scale", np.float16, (self.sb,)
++        )
++        assert self.w.shape[0] == self.s.shape[0], "engram weight/scale row counts differ"
++        self.num_rows = self.w.shape[0]
++        # Fixed-address staging, so captured graphs keep reading/writing the same memory.
++        # vLLM sets a CUDA default device during model init, so CPU buffers must say so.
++        cap = max_tokens * local_heads
++        self.max_tokens = max_tokens
++        self.ids_pin = torch.zeros((max_tokens, local_heads), dtype=torch.int64, device="cpu").pin_memory()
++        self.cid_pin = torch.full((max_tokens, total_heads), -1, dtype=torch.int64, device="cpu").pin_memory()
++        self.w_pin = torch.zeros((cap, dim // 2), dtype=torch.uint8, device="cpu").pin_memory()
++        self.s_pin = torch.zeros((cap, self.sb), dtype=torch.float16, device="cpu").pin_memory()
++        self.cid_gpu = torch.full((max_tokens, total_heads), -1, dtype=torch.int64, device=device)
++        self.w_gpu = torch.zeros((cap, dim // 2), dtype=torch.uint8, device=device)
++        self.s_gpu = torch.zeros((cap, self.sb), dtype=torch.float16, device=device)
++        self._slots: dict = {}
++        self._pool = None
++
++    def _map(self, model_dir, weight_map, tname, np_dtype, row_shape):
++        import json
++        import struct
++        import warnings
++
++        path = os.path.join(model_dir, weight_map[tname])
++        with open(path, "rb") as fh:
++            (n,) = struct.unpack("<Q", fh.read(8))
++            meta = json.loads(fh.read(n))[tname]
++        shape = tuple(meta["shape"])
++        assert shape[1:] == row_shape, f"{tname}: row shape {shape[1:]} != {row_shape}"
++        base = 8 + n + meta["data_offsets"][0]
++        fd = os.open(path, os.O_RDONLY)
++        os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_RANDOM)
++        mapping = mmap.mmap(fd, 0, access=mmap.ACCESS_READ)
++        mapping.madvise(mmap.MADV_RANDOM)
++        arr = np.frombuffer(mapping, dtype=np_dtype, count=int(np.prod(shape)), offset=base).reshape(shape)
++        with warnings.catch_warnings():
++            warnings.simplefilter("ignore")  # read-only mapping; we only ever read
++            tensor = torch.from_numpy(arr)
++        self._keep.append(mapping)
++        return fd, base, tensor
++
++    def _gather_slice(self, rows: torch.Tensor, lo: int, hi: int) -> None:
++        part = rows[lo:hi]
++        torch.index_select(self.w, 0, part, out=self.w_pin[lo:hi])
++        torch.index_select(self.s, 0, part, out=self.s_pin[lo:hi])
++
++    def _gather_into(self, rows: torch.Tensor) -> None:
++        """rows: [U] int64 global row ids -> w_pin[:U], s_pin[:U] (host thread, no CUDA calls).
++
++        vLLM drops torch's intra-op threads to 1 for serving, which would leave this a
++        queue-depth-1 page-fault loop, so big gathers are split over our own threads
++        (torch releases the GIL inside index_select)."""
++        n = rows.numel()
++        if n <= _NVME_WILLNEED_MAX_ROWS:
++            wb, sb = self.dim // 2, self.sb * 2
++            for r in rows.tolist():
++                os.posix_fadvise(self.w_fd, self.w_base + r * wb, wb, os.POSIX_FADV_WILLNEED)
++                os.posix_fadvise(self.s_fd, self.s_base + r * sb, sb, os.POSIX_FADV_WILLNEED)
++            self._gather_slice(rows, 0, n)
++            return
++        if self._pool is None:
++            from concurrent.futures import ThreadPoolExecutor
++
++            self._pool = ThreadPoolExecutor(max_workers=_NVME_THREADS, thread_name_prefix="engram-nvme")
++        step = -(-n // _NVME_THREADS)
++        futures = [self._pool.submit(self._gather_slice, rows, lo, min(lo + step, n)) for lo in range(0, n, step)]
++        for future in futures:
++            future.result()
++
++    def _host_gather(self, t, head_start, end, local_heads, vocab_start, vocab_end) -> None:
++        """Runs on a CUDA host-function thread: ids_pin[:t] -> cid_pin[:t], w_pin, s_pin."""
++        flat = self.ids_pin[:t].reshape(-1)
++        owned = (flat >= vocab_start) & (flat < vocab_end)
++        uniq, inv = torch.unique(flat[owned], return_inverse=True)
++        comp = torch.full_like(flat, -1)
++        comp[owned] = inv
++        cid = self.cid_pin[:t]
++        cid.fill_(-1)
++        cid[:, head_start:end] = comp.view(t, local_heads)[:, : end - head_start]
++        if uniq.numel():
++            self._gather_into(uniq)
++
++    def _slot(self, key) -> int:
++        slot = self._slots.get(key)
++        if slot is None:
++            _HOST_SLOTS.append(lambda: self._host_gather(*key))
++            slot = self._slots[key] = len(_HOST_SLOTS) - 1
++        return slot
++
++    def lookup(
++        self,
++        indices: torch.Tensor,
++        out: torch.Tensor,
++        *,
++        head_start: int,
++        local_heads: int,
++        total_heads: int,
++        vocab_start: int,
++        vocab_end: int,
++        quant_block: int,
++        num_sms: int,
++        background: bool = False,
++    ) -> None:
++        """Same contract as ParallelEngramEmbedding.lookup for the int4 kernel:
++        out[token * local_heads + h] = dequant(row ids[token, head_start + h]), or zeros
++        when that id is padding or belongs to another rank's rows."""
++        t = indices.shape[0]
++        assert t <= self.max_tokens, f"engram lookup of {t} tokens > staging {self.max_tokens}"
++        end = min(head_start + local_heads, total_heads)
++        ids = indices[:, head_start:end].to(torch.int64)
++        if ids.shape[1] < local_heads:
++            ids = nn.functional.pad(ids, (0, local_heads - ids.shape[1]), value=-1)
++        self.ids_pin[:t].copy_(ids, non_blocking=True)
++        _launch_host_slot(self._slot((t, head_start, end, local_heads, vocab_start, vocab_end)))
++        n_rows = t * local_heads
++        self.w_gpu[:n_rows].copy_(self.w_pin[:n_rows], non_blocking=True)
++        self.s_gpu[:n_rows].copy_(self.s_pin[:n_rows], non_blocking=True)
++        self.cid_gpu[:t].copy_(self.cid_pin[:t], non_blocking=True)
++        grid = min(triton.cdiv(n_rows, 16), num_sms // 2 if background else num_sms)
++        # Compact ids are -1 (unowned / padding) or < n_rows, so (0, n_rows) is a static bound.
++        _engram_lookup_int4_kernel[(grid,)](
++            self.w_gpu, self.s_gpu, self.cid_gpu, out, 0, n_rows, n_rows,
++            self.cid_gpu.stride(0), self.cid_gpu.stride(1),
++            HEAD_START=head_start, LOCAL_HEADS=local_heads, TOTAL_HEADS=total_heads,
++            DIM=self.dim, QUANT_BLOCK=quant_block, BLOCK_R=16, GRID=grid,
++        )
++
++
+ class ParallelEngramEmbedding(nn.Module):
+     """Hash heads with FP8 or packed MXFP4 rows and per-block E8M0 scales.
+ 
+@@ -1030,7 +1299,9 @@ class ParallelEngramEmbedding(nn.Module):
+     )
+     _shared_memory: DPSharedEngramStorage | None = None
+     _packed: torch.Tensor | None = None
++    _nvme: "_NvmeEngramTable | None" = None
+     packed_fp4: bool = False
++    int4: bool = False   # DSV41_ENGRAM_INT4: packed int4 rows + fp16 per-32 scales
+ 
+     def __init__(
+         self,
+@@ -1041,6 +1312,7 @@ class ParallelEngramEmbedding(nn.Module):
+         cpu_offload: bool = False,
+         dp_shared_memory: bool = False,
+         use_thp: bool = False,
++        nvme_source: tuple[str, int] | None = None,
+         packed_fp4: bool = False,
+     ) -> None:
+         super().__init__()
+@@ -1121,6 +1393,35 @@ class ParallelEngramEmbedding(nn.Module):
+         self._num_sms = torch.cuda.get_device_properties(
+             torch.accelerator.current_device_index()
+         ).multi_processor_count
++        self.int4 = _ENGRAM_INT4   # packed int4 rows + fp16 per-block scales (convert_engram_int4.py)
++        assert not (self.int4 and (self.packed_fp4 or self.peer_rows or dp_shared_memory)), (
++            'DSV41_ENGRAM_INT4 supports per-rank tables only (no MXFP4, peer rows or DP-shared memory)'
++        )
++        if nvme_source is not None:
++            assert self.int4 and cpu_offload and self.dp_size == 1, (
++                'DSV41_ENGRAM_NVME needs DSV41_ENGRAM_INT4=1, Engram cpu_offload and no Engram DP'
++            )
++            self._nvme = _NvmeEngramTable(
++                nvme_source[0], nvme_source[1], dim, block_size,
++                max_tokens=get_current_vllm_config().scheduler_config.max_num_batched_tokens,
++                local_heads=self.part_n_hash_cols, total_heads=self.n_hash_cols,
++                device=torch.device('cuda', torch.cuda.current_device()),
++            )
++            assert self.vocab_end_idx <= self._nvme.num_rows, (
++                f'engram rows {self.vocab_end_idx} > checkpoint rows {self._nvme.num_rows}'
++            )
++            # Placeholders as buffers: nothing for the weight loader to fill or to report missing.
++            self.register_buffer('weight', torch.zeros(1, dim // 2, dtype=torch.uint8), persistent=False)
++            self.register_buffer(
++                'weight_scale_inv', torch.zeros(1, dim // block_size, dtype=torch.float16), persistent=False
++            )
++            logger.info(
++                'Engram table served from NVMe (layer %d, %d rows x %d, %.2f GiB stays on disk; rows %d..%d are ours)',
++                nvme_source[1], self._nvme.num_rows, dim,
++                self._nvme.num_rows * (dim // 2 + 2 * (dim // block_size)) / 1024**3,
++                self.vocab_start_idx, self.vocab_end_idx,
++            )
++            return
+         weight, scales = self._allocate_weights()
+         self.weight = nn.Parameter(weight, requires_grad=False)
+         self.weight_scale_inv = nn.Parameter(scales, requires_grad=False)
+@@ -1136,14 +1437,20 @@ class ParallelEngramEmbedding(nn.Module):
+             # Constant dummy values avoid randomizing huge CPU lookup tables.
+             set_weight_attrs(self.weight, {"dummy_weight_value": 1.0})
+             # The ue8m0 encoding of scale 1.0 is exponent byte 127.
+-            set_weight_attrs(self.weight_scale_inv, {"dummy_weight_value": 127})
++            set_weight_attrs(
++                self.weight_scale_inv, {"dummy_weight_value": 1.0 if self.int4 else 127}
++            )
+             logger.info(
+                 "Engram table offloaded to pinned host memory: %d rows x %d, "
+                 "%.2f GiB %s",
+                 self.part_num_embeddings,
+                 dim,
+                 self.part_num_embeddings
+-                * (self.row_bytes + dim // block_size)
++                * (
++                    (dim // 2 + 2 * (dim // block_size))
++                    if self.int4
++                    else (self.row_bytes + dim // block_size)
++                )
+                 / 1024**3,
+                 "per rank"
+                 if self._shared_memory is None
+@@ -1161,6 +1468,14 @@ class ParallelEngramEmbedding(nn.Module):
+         return self.tp_size * self.dp_size, engram_head_shard_rank()
+ 
+     def _allocate_weights(self) -> tuple[torch.Tensor, torch.Tensor]:
++        if self.int4:
++            # packed int4 rows (dim/2 bytes) + fp16 per-block scales; pinned host memory for UVA reads when offloaded
++            on_meta = torch.get_default_device().type == 'meta'
++            kw = {'device': 'cpu', 'pin_memory': True} if self.cpu_offload and not on_meta else {}
++            return (
++                torch.empty(self.part_num_embeddings, self.dim // 2, dtype=torch.uint8, **kw),
++                torch.empty(self.part_num_embeddings, self.dim // self.block_size, dtype=torch.float16, **kw),
++            )
+         scale_dim = self.dim // self.block_size
+         weight_dtype = torch.uint8 if self.packed_fp4 else torch.float8_e4m3fn
+         if torch.get_default_device().type == "meta" or not (
+@@ -1290,16 +1605,27 @@ class ParallelEngramEmbedding(nn.Module):
+ 
+         `background` limits the grid to leave SMs for concurrent work.
+         """
++        if self.int4 and out.dtype == torch.uint8:
++            raise ValueError('int4 Engram tables do not produce packed FP8 rows')
+         if self.packed_fp4 and out.dtype == torch.uint8:
+             raise ValueError("MXFP4 Engram tables do not support packed FP8 output")
+         rows = indices.shape[0] * self.part_n_hash_cols
+         if not rows:
+             return
++        if self._nvme is not None:
++            self._nvme.lookup(
++                indices, out, head_start=self.head_start, local_heads=self.part_n_hash_cols,
++                total_heads=self.n_hash_cols, vocab_start=self.vocab_start_idx,
++                vocab_end=self.vocab_end_idx, quant_block=self.block_size,
++                num_sms=self._num_sms, background=background,
++            )
++            return
+         weight, scales = self._storage()
+         ids_stride_t, ids_stride_h = indices.stride()
+         sort_min_rows, _ = _engram_lookup_thresholds(indices.device)
+         sort = (
+-            self._uses_small_host_pages
++            not self.int4
++            and self._uses_small_host_pages
+             and sort_min_rows is not None
+             and rows >= sort_min_rows
+         )
+@@ -1328,6 +1654,14 @@ class ParallelEngramEmbedding(nn.Module):
+             and (out.stride(0) | out.data_ptr()) % 8 == 0
+         )
+         grid = min(triton.cdiv(rows, block_r), max_grid)
++        if self.int4:
++            grid = min(triton.cdiv(rows, 16), max_grid)
++            _engram_lookup_int4_kernel[(grid,)](
++                weight, scales, indices, out, self.vocab_start_idx, self.vocab_end_idx, rows, ids_stride_t, ids_stride_h,
++                HEAD_START=self.head_start, LOCAL_HEADS=self.part_n_hash_cols, TOTAL_HEADS=self.n_hash_cols, DIM=self.dim,
++                QUANT_BLOCK=self.block_size, BLOCK_R=16, GRID=grid,
++            )
++            return
+         software_fp8 = (
+             not self.packed_fp4 and not current_platform.has_device_capability(89)
+         )
+@@ -1640,7 +1974,7 @@ class EngramBatch:
+         table = layers[0].embed_tokens
+         if (
+             table.dp_size == 1
+-            or any(layer.embed_tokens.packed_fp4 for layer in layers)
++            or any(layer.embed_tokens.packed_fp4 or layer.embed_tokens.int4 for layer in layers)
+             or table.tp_size > 1
+             or table.dim % 128
+             or get_current_vllm_config().lora_config is not None
+@@ -1794,6 +2128,10 @@ class Engram(nn.Module):
+             cpu_offload=engram_config.cpu_offload,
+             dp_shared_memory=bool(engram_config.dp_shared_memory),
+             use_thp=engram_config.use_thp,
++            nvme_source=(
++                get_current_vllm_config().model_config.model,
++                layout.layer_ids[layer_hash_index],
++            ) if _ENGRAM_NVME else None,
+             packed_fp4=layout.packed_fp4,
+         )
+ 
+diff --git a/vllm/models/deepseek_v41/nvidia/flashinfer_sparse.py b/vllm/models/deepseek_v41/nvidia/flashinfer_sparse.py
+index 0fbe7eab98..7f1a467ef3 100644
+--- a/vllm/models/deepseek_v41/nvidia/flashinfer_sparse.py
++++ b/vllm/models/deepseek_v41/nvidia/flashinfer_sparse.py
+@@ -5,6 +5,8 @@
+ from typing import TYPE_CHECKING, ClassVar, cast
+ 
+ import torch
++import os as _os_pad
++_DS41_PAD_FIX = _os_pad.environ.get("DS41_SM120_PAD_FIX", "1") == "1"
+ 
+ from vllm.config import VllmConfig
+ from vllm.config.cache import CacheDType
+@@ -797,6 +799,14 @@ class DeepseekV4FlashInferSM120Attention(DeepseekV4Attention):
+             raise RuntimeError(
+                 "Compressed sparse MLA decode requires compressed sparse indices."
+             )
++        # same masked-slot pad fix as the prefill path below (short contexts pad the SWA window and the
++        # compressed top-k with -1; the SM120 kernel still loads their V).
++        if _DS41_PAD_FIX:
++            swa_indices = torch.where(swa_indices < 0, swa_indices[..., :1].clamp(min=0), swa_indices)
++            if extra_sparse_indices is not None:
++                extra_sparse_indices = torch.where(
++                    extra_sparse_indices < 0, extra_sparse_indices[..., :1].clamp(min=0), extra_sparse_indices
++                )
+         flashinfer_trtllm_batch_decode_sparse_mla_dsv4(
+             query=q,
+             swa_kv_cache=swa_cache,
+@@ -912,6 +922,20 @@ class DeepseekV4FlashInferSM120Attention(DeepseekV4Attention):
+                 raise RuntimeError(
+                     "Compressed sparse MLA prefill requires compressed sparse indices."
+                 )
++            # SM120, FlashInfer 0.7.0: the prefill kernel masks slots >= len out of the softmax but still loads
++            # their V; a -1 slot reads outside the cache (FP8 NaN) and 0 * NaN poisons the row (tokens whose window is not
++            # full -> NaN from layer 0 on). Point padding at a real slot (the row's first entry, else 0); lengths keep
++            # them out of the result.
++            if _DS41_PAD_FIX:
++                swa_indices_chunk = torch.where(
++                    swa_indices_chunk < 0, swa_indices_chunk[..., :1].clamp(min=0), swa_indices_chunk
++                )
++                if extra_sparse_indices_chunk is not None:
++                    extra_sparse_indices_chunk = torch.where(
++                        extra_sparse_indices_chunk < 0,
++                        extra_sparse_indices_chunk[..., :1].clamp(min=0),
++                        extra_sparse_indices_chunk,
++                    )
+             flashinfer_trtllm_batch_decode_sparse_mla_dsv4(
+                 query=q_chunk,
+                 swa_kv_cache=swa_kv_paged,
+diff --git a/vllm/parser/deepseek_v4.py b/vllm/parser/deepseek_v4.py
+index 1e92354993..e16fd0fd1b 100644
+--- a/vllm/parser/deepseek_v4.py
++++ b/vllm/parser/deepseek_v4.py
+@@ -33,7 +33,7 @@ from vllm.parser.engine.parser_engine_config import (
+     ParserState,
+     Transition,
+ )
+-from vllm.tool_parsers.utils import find_tool_properties
++from vllm.tool_parsers.utils import _is_json_finite, find_tool_properties
+ 
+ if TYPE_CHECKING:
+     from vllm.tokenizers import TokenizerLike
+@@ -117,7 +117,9 @@ def _dsml_arg_converter(
+             params[name] = value
+         else:
+             try:
+-                params[name] = json.loads(value)
++                parsed = json.loads(value)
++                # json.loads accepts NaN/Infinity and overflowing exponents.
++                params[name] = parsed if _is_json_finite(parsed) else value
+             except (json.JSONDecodeError, ValueError):
+                 params[name] = value
+         last_end = m.end()
+@@ -132,7 +134,9 @@ def _dsml_arg_converter(
+                 params[name] = value
+             else:
+                 with contextlib.suppress(json.JSONDecodeError, ValueError):
+-                    params[name] = json.loads(value)
++                    parsed = json.loads(value)
++                    if _is_json_finite(parsed):
++                        params[name] = parsed
+ 
+     return json.dumps(params, ensure_ascii=False)
+ 
+@@ -217,7 +221,11 @@ def _unwrap_wrapper_args(
+                 inner = json.loads(inner)
+             except json.JSONDecodeError:
+                 return args_json
+-        if isinstance(inner, dict) and set(inner.keys()).issubset(allowed):
++        if (
++            isinstance(inner, dict)
++            and set(inner.keys()).issubset(allowed)
++            and _is_json_finite(inner)
++        ):
+             return json.dumps(inner, ensure_ascii=False)
+     return args_json
+ 
+diff --git a/vllm/parser/deepseek_v41.py b/vllm/parser/deepseek_v41.py
+index d2d8d5fd28..4d3cf22fdb 100644
+--- a/vllm/parser/deepseek_v41.py
++++ b/vllm/parser/deepseek_v41.py
+@@ -3,6 +3,8 @@
+ """DeepSeek V4.1 reasoning and spaced DSML tool calls."""
+ 
+ import functools
++import os
++from collections.abc import Sequence
+ from dataclasses import replace
+ 
+ from vllm.parser.deepseek_v4 import (
+@@ -12,13 +14,30 @@ from vllm.parser.deepseek_v4 import (
+     _param_patterns,
+     deepseek_v4_config,
+ )
+-from vllm.parser.engine.parser_engine_config import ParserEngineConfig
++from vllm.parser.engine.events import EventType, SemanticEvent
++from vllm.parser.engine.parser_engine_config import (
++    ParserEngineConfig,
++    ParserState,
++    Transition,
++)
++from vllm.parser.engine.streaming_parser_engine import StreamingParserEngine
++from vllm.parser.engine.token_id_scanner import LexerInput, PreLexedTerminal, TextChunk
+ 
++DSML = "｜DSML｜"
+ DSML_TOOL_START = "<｜DSML｜ calls>"
+-# V4's ``tool_calls`` wrapper name with V4.1's spacing (#62051).
++# V4's ``tool_calls`` wrapper name with V4.1's spacing (vLLM #62051/#62517);
++# accepted with strict DSML, where only an emitted DSML token can open it.
+ DSML_TOOL_START_VARIANTS: tuple[str, ...] = ("<｜DSML｜ tool_calls>",)
+ DSML_TOOL_END = "</｜DSML｜ calls>"
+ DSML_INVOKE_PREFIX = '<｜DSML｜ invoke name="'
++# Spelling variants of the invoke opener seen in production output: the
++# model sometimes emits the tool name as a bare parameter-like tag instead
++# of an ``invoke`` tag, with or without the DSML marker.
++DSML_INVOKE_PREFIX_VARIANTS = (
++    DSML_INVOKE_PREFIX,
++    '<｜DSML｜ parameter name="',
++    '<parameter name="',
++)
+ DSML_INVOKE_END = "</｜DSML｜ invoke>"
+ DSML_PARAM_START = "<｜DSML｜ parameter"
+ DSML_PARAM_CLOSE = "</｜DSML｜ parameter>"
+@@ -28,48 +47,207 @@ DEEPSEEK_TURN_BOUNDARY_TOKENS = frozenset({"<｜User｜>", "<｜Assistant｜>"})
+ 
+ _PARAM_RE, _PARTIAL_PARAM_RE = _param_patterns(DSML_PARAM_START, DSML_PARAM_CLOSE)
+ 
++# Strict DSML (VLLM_DS41_DSML_STRICT, default on; 0 keeps the spelling-based
++# rules): as in the official API's output parser, a DSML marker counts only
++# where the model emitted the DSML token, and the same characters spelled
++# with plain tokens are content. The bare '<parameter name="' drift opener,
++# which has no DSML marker, counts only inside a DSML calls block. While
++# parsing, an emitted DSML token reads as REAL_DSML, a private-use character
++# that no plain token spells; parsed values spell it back as the DSML token.
++DSML_STRICT = os.environ.get("VLLM_DS41_DSML_STRICT", "1") != "0"
++# An explicit `thinking` template kwarg wins over the `enable_thinking` vLLM derives from reasoning_effort, so the parser
++# reads the mode the prompt was rendered in (same rule as tokenizers/deepseek_v41.py).
++THINKING_PRECEDENCE = os.environ.get("VLLM_DS41_THINKING_PRECEDENCE", "1") != "0"
++REAL_DSML = "\U000f0d5c"
++_DSML_TERMINAL = "DSML"
++
++
++def _real(text: str) -> str:
++    return text.replace(DSML, REAL_DSML)
++
++
++_REAL_PARAM_RE, _REAL_PARTIAL_PARAM_RE = _param_patterns(
++    _real(DSML_PARAM_START), _real(DSML_PARAM_CLOSE)
++)
++
++
++def _strict_arg_converter(raw_args: str, partial: bool) -> str:
++    """DSML parameters delimited by emitted DSML tokens only."""
++    return _dsml_arg_converter(
++        raw_args,
++        partial,
++        param_re=_REAL_PARAM_RE,
++        partial_param_re=_REAL_PARTIAL_PARAM_RE,
++        param_start=_real(DSML_PARAM_START),
++    ).replace(REAL_DSML, DSML)
++
++
++def _strict_arg_value_extender(raw_args: str):
++    """Streaming extension of an open string value (#58780), delimited by emitted DSML tokens only."""
++    extend = _dsml_arg_value_extender(
++        raw_args,
++        param_re=_REAL_PARAM_RE,
++        partial_param_re=_REAL_PARTIAL_PARAM_RE,
++        param_start=_real(DSML_PARAM_START),
++        param_close=_real(DSML_PARAM_CLOSE),
++    )
++    if extend is None:
++        return None
++
++    def strict_extend(delta: str):
++        out = extend(delta)
++        return out if out is None else out.replace(REAL_DSML, DSML)
++
++    return strict_extend
++
+ 
+ @functools.cache
+-def deepseek_v41_config(thinking: bool = False) -> ParserEngineConfig:
++def deepseek_v41_config(
++    thinking: bool = False, strict: bool | None = None
++) -> ParserEngineConfig:
++    strict = DSML_STRICT if strict is None else strict
+     config = deepseek_v4_config(thinking=thinking)
++    spell = _real if strict else (lambda text: text)
+     terminal_overrides = {
+-        "TOOL_START": DSML_TOOL_START,
+-        "TOOL_END": DSML_TOOL_END,
+-        "INVOKE_PREFIX": DSML_INVOKE_PREFIX,
+-        "INVOKE_END": DSML_INVOKE_END,
+-        "PARAM_START": DSML_PARAM_START,
+-        "PARAM_CLOSE": DSML_PARAM_CLOSE,
++        "TOOL_START": spell(DSML_TOOL_START),
++        "TOOL_END": spell(DSML_TOOL_END),
++        "INVOKE_PREFIX": spell(DSML_INVOKE_PREFIX),
++        "INVOKE_END": spell(DSML_INVOKE_END),
++        "PARAM_START": spell(DSML_PARAM_START),
++        "PARAM_CLOSE": spell(DSML_PARAM_CLOSE),
+     }
+-    return replace(
+-        config,
+-        name="deepseek_v41",
+-        turn_boundary_tokens=DEEPSEEK_TURN_BOUNDARY_TOKENS,
+-        terminals={
++    transitions = {
++        **config.transitions,
++        # A drifted call block may omit both the tool-call block opener and
++        # the reasoning end marker: close reasoning and open the tool call.
++        (ParserState.REASONING, "INVOKE_PREFIX"): Transition(
++            ParserState.TOOL_NAME,
++            (EventType.REASONING_END, EventType.TOOL_CALL_START),
++        ),
++    }
++    token_id_terminals = {
++        key: terminal_overrides.get(key, value)
++        for key, value in config.token_id_terminals.items()
++    }
++    if strict:
++        terminals = {
++            **config.terminals,
++            **terminal_overrides,
++            "TOOL_START": tuple(
++                spell(v) for v in (DSML_TOOL_START, *DSML_TOOL_START_VARIANTS)
++            ),
++            "INVOKE_PREFIX": tuple(spell(v) for v in DSML_INVOKE_PREFIX_VARIANTS[:2]),
++            "INVOKE_PREFIX_BARE": DSML_INVOKE_PREFIX_VARIANTS[2],
++        }
++        for state in (ParserState.TOOL_PREAMBLE, ParserState.TOOL_BETWEEN):
++            transitions[(state, "INVOKE_PREFIX_BARE")] = Transition(
++                ParserState.TOOL_NAME, (EventType.TOOL_CALL_START,)
++            )
++        # The DSML token is matched by ID and handed to the lexer as REAL_DSML.
++        token_id_terminals[_DSML_TERMINAL] = DSML
++        arg_converter = _strict_arg_converter
++        arg_value_extender = _strict_arg_value_extender
++    else:
++        terminals = {
+             **config.terminals,
+             **terminal_overrides,
+             # terminal_overrides keeps a single TOOL_START spelling because
+-            # token_id_terminals below reuses it; add the variants only here.
++            # token_id_terminals reuses it; add the variants only here.
+             "TOOL_START": (DSML_TOOL_START, *DSML_TOOL_START_VARIANTS),
+-        },
+-        token_id_terminals={
+-            key: terminal_overrides.get(key, value)
+-            for key, value in config.token_id_terminals.items()
+-        },
+-        arg_converter=functools.partial(
++            "INVOKE_PREFIX": DSML_INVOKE_PREFIX_VARIANTS,
++        }
++        arg_converter = functools.partial(
+             _dsml_arg_converter,
+             param_re=_PARAM_RE,
+             partial_param_re=_PARTIAL_PARAM_RE,
+             param_start=DSML_PARAM_START,
+-        ),
+-        arg_value_extender=functools.partial(
++        )
++        arg_value_extender = functools.partial(
+             _dsml_arg_value_extender,
+             param_re=_PARAM_RE,
+             partial_param_re=_PARTIAL_PARAM_RE,
+             param_start=DSML_PARAM_START,
+             param_close=DSML_PARAM_CLOSE,
+-        ),
++        )
++    return replace(
++        config,
++        name="deepseek_v41",
++        turn_boundary_tokens=DEEPSEEK_TURN_BOUNDARY_TOKENS,
++        terminals=terminals,
++        token_id_terminals=token_id_terminals,
++        transitions=transitions,
++        arg_converter=arg_converter,
++        arg_value_extender=arg_value_extender,
+     )
+ 
++class _RealDSMLEngine(StreamingParserEngine):
++    """Hands each emitted DSML token to the lexer as REAL_DSML text (the
++    scanner aligns it with the detokenized text and holds it back when that
++    text lags) and spells parsed values back with the DSML token. Tool
++    argument chunks keep REAL_DSML until the arg converter has split them."""
++
++    def _process_scanner_items(
++        self, items: Sequence[LexerInput]
++    ) -> list[SemanticEvent]:
++        items = [
++            TextChunk(REAL_DSML, (REAL_DSML,), 1)
++            if isinstance(item, PreLexedTerminal) and item.terminal == _DSML_TERMINAL
++            else item
++            for item in items
++        ]
++        return super()._process_scanner_items(items)
++
++    @staticmethod
++    def _spell_back(events: list[SemanticEvent]) -> list[SemanticEvent]:
++        for event in events:
++            if event.type != EventType.ARG_VALUE_CHUNK and REAL_DSML in event.value:
++                event.value = event.value.replace(REAL_DSML, DSML)
++        return events
++
++    def feed(
++        self, delta_text: str, delta_token_ids: Sequence[int]
++    ) -> list[SemanticEvent]:
++        return self._spell_back(super().feed(delta_text, delta_token_ids))
++
++    def finish(self) -> list[SemanticEvent]:
++        return self._spell_back(super().finish())
++
+ 
+ class DeepSeekV41Parser(DeepSeekV4Parser):
+     parser_config = staticmethod(deepseek_v41_config)
++
++    def __init__(self, *args, **kwargs) -> None:
++        chat_kwargs = kwargs.get("chat_template_kwargs")
++        if (
++            THINKING_PRECEDENCE
++            and chat_kwargs
++            and chat_kwargs.get("thinking") is not None
++            and "enable_thinking" in chat_kwargs
++        ):
++            # Same rule as the renderer: an explicit `thinking` wins over the
++            # enable_thinking vLLM derives from reasoning_effort.
++            kwargs["chat_template_kwargs"] = {
++                k: v for k, v in chat_kwargs.items() if k != "enable_thinking"
++            }
++        super().__init__(*args, **kwargs)
++        self._dsml_strict = (
++            _DSML_TERMINAL in self.parser_engine_config.token_id_terminals
++        )
++        if self._dsml_strict:
++            self._engine.__class__ = _RealDSMLEngine
++
++    def _preprocess_feed(
++        self,
++        delta_text: str,
++        delta_token_ids: Sequence[int],
++    ) -> tuple[str, Sequence[int]]:
++        # Text without token IDs has no token boundaries: there, as for the
++        # API's text input, DSML markup matches by spelling.
++        if (
++            self._dsml_strict
++            and not delta_token_ids
++            and not self._engine._ever_had_token_ids
++            and DSML in delta_text
++        ):
++            delta_text = delta_text.replace(DSML, REAL_DSML)
++        return delta_text, delta_token_ids
+diff --git a/vllm/renderers/deepseek_v4.py b/vllm/renderers/deepseek_v4.py
+index 8f34d2ea19..b11247d23f 100644
+--- a/vllm/renderers/deepseek_v4.py
++++ b/vllm/renderers/deepseek_v4.py
+@@ -37,6 +37,9 @@ class DeepseekV4Renderer(BaseHfRenderer[DeepseekV4Tokenizer]):
+             self._apply_chat_template, executor=self._executor
+         )
+ 
++    def _template_kwargs(self, params: ChatParams) -> dict:
++        return params.get_apply_chat_template_kwargs()
++
+     def _apply_chat_template(self, *args, **kwargs):
+         return self.get_tokenizer().apply_chat_template(*args, **kwargs), None
+ 
+@@ -88,7 +91,7 @@ class DeepseekV4Renderer(BaseHfRenderer[DeepseekV4Tokenizer]):
+         rendered = self._apply_chat_template(
+             conversation=conversation,
+             messages=messages,
+-            **params.get_apply_chat_template_kwargs(),
++            **self._template_kwargs(params),
+         )
+ 
+         return conversation, self._build_prompt(rendered, mm_data, mm_uuids)
+@@ -109,13 +112,21 @@ class DeepseekV4Renderer(BaseHfRenderer[DeepseekV4Tokenizer]):
+         rendered = await self._apply_chat_template_async(
+             conversation=conversation,
+             messages=messages,
+-            **params.get_apply_chat_template_kwargs(),
++            **self._template_kwargs(params),
+         )
+ 
+         return conversation, self._build_prompt(rendered, mm_data, mm_uuids)
+ 
+ 
+ class DeepseekV41Renderer(DeepseekV4Renderer):
++    def _template_kwargs(self, params: ChatParams) -> dict:
++        # The V4.1 encoder renders the response format and drops tools for tool_choice "none", as the official API does.
++        return {
++            **params.get_apply_chat_template_kwargs(),
++            "response_format": params.response_format,
++            "tool_choice": params.tool_choice,
++        }
++
+     def _apply_chat_template(self, *args, **kwargs):
+         image_order: list[int] = []
+         kwargs["image_order"] = image_order
+diff --git a/vllm/tokenizers/deepseek_v41.py b/vllm/tokenizers/deepseek_v41.py
+index 637171666a..febb1641e7 100644
+--- a/vllm/tokenizers/deepseek_v41.py
++++ b/vllm/tokenizers/deepseek_v41.py
+@@ -4,6 +4,7 @@
+ import copy
+ import functools
+ import json
++import os
+ import uuid
+ from collections.abc import Callable, Iterator
+ from typing import Any
+@@ -33,6 +34,111 @@ _ENCODER_KEYS = ("content_blocks", "updated_tools", "wo_eos", "_tool_references"
+ # As in deepseek-recipe, the only special tokens that assistant content and
+ # reasoning content can contain are the grounding tokens; every other added
+ # token there is plain text.
++
++def _env_on(name: str) -> bool:
++    return os.environ.get(name, "1") != "0"
++
++
++# Official-API conformance switches ported from Diffbot's DS4.1 recipe (deepseek-recipe behavior), each on by default;
++# 0 restores upstream vLLM's rendering.
++EFFORT_ALIASES = _env_on("VLLM_DS41_EFFORT_ALIASES")  # reasoning_effort minimal -> low, medium -> high, ultra -> max
++API_TOOLS = _env_on("VLLM_DS41_API_TOOLS")  # tool schemas render as {name, description ("" if null), parameters ({} if null)}
++API_SYSTEM = _env_on("VLLM_DS41_API_SYSTEM")  # tools + response format go to a LEADING system message (inserted if absent)
++API_SYSTEM_CLEAN = _env_on("VLLM_DS41_API_SYSTEM_CLEAN")  # Anthropic billing-header prefix stripped; empty system dropped
++DEVELOPER_AS_SYSTEM = _env_on("VLLM_DS41_DEVELOPER_AS_SYSTEM")  # a developer message renders as a system message
++RESPONSE_FORMAT = _env_on("VLLM_DS41_RESPONSE_FORMAT")  # response_format json_object / json_schema renders its schema
++TOOL_CHOICE_NONE = _env_on("VLLM_DS41_TOOL_CHOICE_NONE")  # tool_choice "none" renders no tools
++NAMESPACES = _env_on("VLLM_DS41_NAMESPACES")  # tool namespaces render as "ns::name" (1017/1214 reference encoders)
++THINKING_PRECEDENCE = _env_on("VLLM_DS41_THINKING_PRECEDENCE")  # explicit `thinking` wins over reasoning_effort's enable_thinking
++
++_EFFORT_ALIASES = {"minimal": "low", "medium": "high", "ultra": "max"}
++_BILLING_HEADER = "x-anthropic-billing-header"
++
++
++def _clean_system(message: dict[str, Any]) -> bool:
++    """Strip a billing header from a system message; False drops it (empty)."""
++    if message.get("role") != "system" or "updated_tools" in message:
++        return True
++    content = message.get("content")
++    if content is None:
++        return False
++    if isinstance(content, str) and content.startswith(_BILLING_HEADER):
++        starts = [i for i in (content.find("\n"), content.find("You are")) if i != -1]
++        content = content[min(starts) :].lstrip() if starts else ""
++        message["content"] = content
++    return content != ""
++
++
++def _api_tool(tool: dict[str, Any]) -> dict[str, Any]:
++    function = tool.get("function") or {}
++    parameters = function.get("parameters")
++    result: dict[str, Any] = {
++        "type": "function",
++        "function": {
++            "name": function.get("name"),
++            "description": function.get("description") or "",
++            "parameters": {} if parameters is None else parameters,
++        },
++    }
++    if NAMESPACES:
++        if function.get("namespace") is not None:
++            result["function"]["namespace"] = function["namespace"]
++        if tool.get("namespace") is not None:
++            result["namespace"] = tool["namespace"]
++    return result
++
++
++def _namespace_name(namespace: Any) -> Any:
++    return namespace.get("name") if isinstance(namespace, dict) else namespace
++
++
++def _unflatten_namespaces(
++    conversation: list[dict[str, Any]], tools: list[dict[str, Any]]
++) -> list[dict[str, Any]]:
++    """Tools named with vLLM's flat Responses spelling "ns__name" get the bare name back (the encoder renders
++    "ns::name"), and history calls of those flat names become "ns::name"."""
++    flat: dict[str, str] = {}
++    result = []
++    for tool in tools:
++        function = dict(tool.get("function") or {})
++        ns = _namespace_name(tool.get("namespace") or function.get("namespace"))
++        name = function.get("name") or ""
++        if isinstance(ns, str) and name.startswith(ns + "__") and "::" not in name:
++            function["name"] = name[len(ns) + 2 :]
++            flat[name] = f"{ns}::{function['name']}"
++            tool = {**tool, "function": function}
++        result.append(tool)
++    if flat:
++        for message in conversation:
++            calls = message.get("tool_calls")
++            if not calls:
++                continue
++            message["tool_calls"] = [
++                {**c, "function": {**c["function"], "name": flat[c["function"]["name"]]}}
++                if (c.get("function") or {}).get("name") in flat
++                else c
++                for c in calls
++            ]
++    return result
++
++
++def _response_format_schema(response_format: Any) -> Any:
++    """The schema a response format renders, or None."""
++    if response_format is None:
++        return None
++    if hasattr(response_format, "model_dump"):
++        response_format = response_format.model_dump(by_alias=True)
++    if not isinstance(response_format, dict):
++        return None
++    kind = response_format.get("type")
++    if kind == "json_object":
++        return {"type": "json_object"}
++    if kind == "json_schema":
++        json_schema = response_format.get("json_schema") or {}
++        return json_schema.get("schema", json_schema.get("json_schema")) or None
++    return None
++
++
+ _ASSISTANT_SPECIAL_TOKENS = frozenset(
+     {
+         "<｜ref｜>",
+@@ -96,6 +202,8 @@ def _normalize_messages(
+             message.pop(key, None)
+         image_indices = message["_image_indices"] = []
+         role = message.get("role")
++        if role == "developer" and DEVELOPER_AS_SYSTEM:
++            message["role"] = role = "system"
+         if role not in ("system", "developer", "user", "assistant", "tool"):
+             raise ValueError(f"Invalid role: {role}")
+         if "reasoning" in message:
+@@ -141,9 +249,13 @@ def _normalize_messages(
+             function["name"] = escape(function.get("name"))
+             # The same parsing as the encoder, so what it renders is escaped.
+             function["arguments"] = _escape_deep(
+-                parse_tool_call_arguments(function.get("arguments")), escape
++                parse_tool_call_arguments(function.get("arguments")),
++                # 1214 reference encoder: grounding tokens in an assistant's tool-call arguments stay control tokens.
++                escape_assistant if role == "assistant" else escape,
+             )
+ 
++    if API_SYSTEM_CLEAN:
++        result = [m for m in result if _clean_system(m)]
+     return result
+ 
+ 
+@@ -254,37 +366,70 @@ def get_deepseek_v41_tokenizer(tokenizer: HfTokenizer) -> HfTokenizer:
+             conversation = _normalize_messages(
+                 messages, escape, _make_escape(assistant_tokens_re, nonce)
+             )
++            if TOOL_CHOICE_NONE and kwargs.get("tool_choice") == "none":
++                tools = None
+             conversation = _add_updated_tool_schemas(conversation, tools)
+             # As in deepseek-recipe, deferred tools load through tool search.
+-            listed = [_tool_schema(t) for t in tools or [] if not _is_deferred(t)]
++            listed = [
++                (_api_tool if API_TOOLS else _tool_schema)(t)
++                for t in tools or []
++                if not _is_deferred(t)
++            ]
++            if listed and NAMESPACES:
++                listed = _unflatten_namespaces(conversation, listed)
++            response_format = (
++                _response_format_schema(kwargs.get("response_format"))
++                if RESPONSE_FORMAT
++                else None
++            )
+             if tools and not listed:
+                 raise ValueError(
+                     "At least one tool must have defer_loading=false; "
+                     "all tools cannot be deferred."
+                 )
+-            if listed:
+-                system = next(
+-                    (
+-                        m
+-                        for m in conversation
+-                        if m["role"] == "system" and "updated_tools" not in m
+-                    ),
+-                    None,
+-                )
+-                if system is None:
+-                    system = {"role": "system", "content": ""}
+-                    conversation.insert(0, system)
+-                system["tools"] = listed
++            if listed or response_format is not None:
++                if API_SYSTEM:
++                    if (
++                        not conversation
++                        or conversation[0]["role"] != "system"
++                        or "updated_tools" in conversation[0]
++                    ):
++                        conversation.insert(0, {"role": "system", "content": ""})
++                    system = conversation[0]
++                else:
++                    system = next(
++                        (
++                            m
++                            for m in conversation
++                            if m["role"] == "system" and "updated_tools" not in m
++                        ),
++                        None,
++                    )
++                    if system is None:
++                        system = {"role": "system", "content": ""}
++                        conversation.insert(0, system)
++                if listed:
++                    system["tools"] = listed
++                if response_format is not None:
++                    system["response_format"] = response_format
+             # Tool definitions and the response format schema are plain text.
+             for message in conversation:
+                 for key in ("tools", "updated_tools", "response_format"):
+                     if key in message:
+                         message[key] = _escape_deep(message[key], escape)
+ 
+-            thinking = bool(kwargs.get("thinking") or kwargs.get("enable_thinking"))
+-            if "thinking" not in kwargs and "enable_thinking" not in kwargs:
+-                thinking = True
++            if THINKING_PRECEDENCE:
++                toggle = kwargs.get("thinking")
++                if toggle is None:
++                    toggle = kwargs.get("enable_thinking")
++                thinking = True if toggle is None else bool(toggle)
++            else:
++                thinking = bool(kwargs.get("thinking") or kwargs.get("enable_thinking"))
++                if "thinking" not in kwargs and "enable_thinking" not in kwargs:
++                    thinking = True
+             effort = kwargs.get("reasoning_effort")
++            if EFFORT_ALIASES and isinstance(effort, str):
++                effort = _EFFORT_ALIASES.get(effort, effort)
+             if effort == "none":
+                 thinking = False
+                 effort = None
+diff --git a/vllm/tokenizers/deepseek_v41_encoding.py b/vllm/tokenizers/deepseek_v41_encoding.py
+index 7a0d12e434..f27c07872a 100644
+--- a/vllm/tokenizers/deepseek_v41_encoding.py
++++ b/vllm/tokenizers/deepseek_v41_encoding.py
+@@ -16,6 +16,7 @@ Message normalization and serving controls live in deepseek_v41.py.
+ 
+ import copy
+ import json
++import os
+ from typing import Any, Dict, List, Optional, Union
+ 
+ bos_token: str = "<｜begin▁of▁sentence｜>"
+@@ -61,20 +62,76 @@ def to_json(value: Any) -> str:
+         return json.dumps(value, ensure_ascii=True)
+ 
+ 
++# VLLM_DS41_NAMESPACES (default on, ported from Diffbot's DS4.1 recipe): tool namespaces, as DeepSeek's 1017 and 1214
++# reference encoders render them: a tool's `namespace` (a string, or {name, description} on the tool or its function) or a
++# qualified "ns::name" renders as "ns::name", with a namespace description before the tool description.
++NAMESPACES = os.environ.get("VLLM_DS41_NAMESPACES", "1") != "0"
++# VLLM_DS41_SYSTEM_TURN (default on): a leading system message that ends the conversation, or is followed by an assistant
++# message, gets the assistant generation header (vLLM #62459).
++SYSTEM_OPENS_TURN = os.environ.get("VLLM_DS41_SYSTEM_TURN", "1") != "0"
++
++
++def _split_tool_name(name, namespace=None):
++    """Split a qualified name and validate any explicit namespace."""
++    prefix, separator, bare_name = name.partition("::")
++    if separator:
++        assert namespace in (None, prefix), (
++            f"Conflicting tool namespaces: {namespace} != {prefix}"
++        )
++        namespace, name = prefix, bare_name
++    assert "::" not in name, f"Tool name must not contain '::': {name}"
++    assert namespace is None or "::" not in namespace, (
++        f"Tool namespace must not contain '::': {namespace}"
++    )
++    return namespace, name
++
++
++def _tool_name_for_encoding(tool):
++    namespace = tool.get("namespace")
++    if isinstance(namespace, dict):
++        namespace = namespace["name"]
++    namespace, name = _split_tool_name(tool["name"], namespace)
++    return name if namespace is None else f"{namespace}::{name}"
++
++
+ def tools_from_openai_format(tools):
+-    """Extract function definitions from OpenAI-format tool list."""
+-    return [tool["function"] for tool in tools]
++    """Extract function definitions (namespace-qualified names with VLLM_DS41_NAMESPACES)."""
++    if not NAMESPACES:
++        return [tool["function"] for tool in tools]
++    functions = []
++    for tool in tools:
++        function = dict(tool["function"])
++        if tool.get("namespace") is not None:
++            function["namespace"] = tool["namespace"]
++        function["name"] = _tool_name_for_encoding(function)
++        namespace = function.pop("namespace", None)
++        if isinstance(namespace, dict) and namespace.get("description"):
++            function["description"] = (
++                namespace["description"] + "\n" + (function.get("description") or "")
++            )
++        functions.append(function)
++    return functions
+ 
+ 
+ def tool_calls_from_openai_format(tool_calls):
+     """Convert OpenAI-format tool calls to internal format."""
+-    return [
+-        {
+-            "name": tool_call["function"]["name"],
+-            "arguments": tool_call["function"]["arguments"],
+-        }
+-        for tool_call in tool_calls
+-    ]
++    if not NAMESPACES:
++        return [
++            {"name": tc["function"]["name"], "arguments": tc["function"]["arguments"]}
++            for tc in tool_calls
++        ]
++    calls = []
++    for tool_call in tool_calls:
++        function = tool_call["function"]
++        namespace = tool_call.get("namespace") or function.get("namespace")
++        if isinstance(namespace, dict):
++            namespace = namespace.get("name")
++        namespace, name = _split_tool_name(function["name"], namespace)
++        call = {"name": name, "arguments": function["arguments"]}
++        if namespace is not None:
++            call["namespace"] = namespace
++        calls.append(call)
++    return calls
+ 
+ 
+ def merge_tool_messages(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+@@ -474,7 +531,7 @@ def render_message(
+                 tool_call_template.format(
+                     dsml_token=dsml_token,
+                     tool_call_tag_name=tool_call_tag_name,
+-                    name=tc.get("name"),
++                    name=_tool_name_for_encoding(tc) if NAMESPACES else tc.get("name"),
+                     arguments=encode_arguments_to_dsml(tc),
+                 )
+                 for tc in tool_calls
+@@ -556,7 +613,19 @@ def render_message(
+ 
+     elif (
+         messages[index].get("role") in ["user", "developer"]
+-        or (messages[index].get("role") == "system" and index > 0)
++        or (
++            messages[index].get("role") == "system"
++            and (
++                index > 0
++                or (
++                    SYSTEM_OPENS_TURN
++                    and (
++                        index == len(messages) - 1
++                        or messages[index + 1].get("role") == "assistant"
++                    )
++                )
++            )
++        )
+         # A final assistant message left open by wo_eos is not followed by a turn.
+         or (is_last and role == "assistant" and not wo_eos)
+     ):
+diff --git a/vllm/tool_parsers/utils.py b/vllm/tool_parsers/utils.py
+index 20a058ea66..feb081e105 100644
+--- a/vllm/tool_parsers/utils.py
++++ b/vllm/tool_parsers/utils.py
+@@ -3,6 +3,7 @@
+ 
+ import ast
+ import json
++import os
+ import keyword as _python_keyword
+ import math
+ import warnings
+@@ -250,6 +251,9 @@ class ResponsesToolCallName:
+     namespace: str | None = None
+ 
+ 
++_DS41_NAMESPACES = os.environ.get("VLLM_DS41_NAMESPACES", "1") != "0"
++
++
+ def flat_namespace_tool_name(namespace: str, name: str) -> str:
+     return f"{namespace}{_NAMESPACE_TOOL_SEPARATOR}{name}"
+ 
+@@ -281,6 +285,18 @@ def get_function_tools(
+                             "name": flat_namespace_tool_name(
+                                 tool.name, namespaced_tool.name
+                             ),
++                            # DS4.1 renders "ns::name" + the namespace description
++                            # (tokenizers/deepseek_v41.py); other templates ignore it.
++                            **(
++                                {
++                                    "namespace": {
++                                        "name": tool.name,
++                                        "description": tool.description,
++                                    }
++                                }
++                                if _DS41_NAMESPACES
++                                else {}
++                            ),
+                         }
+                     )
+                 )
+@@ -354,6 +370,9 @@ def build_responses_tool_call_name_map(
+                 name=namespaced_tool.name,
+                 namespace=namespace,
+             )
++            if _DS41_NAMESPACES:
++                # DS4.1 calls a namespaced tool by its "ns::name" spelling.
++                name_map[f"{namespace}::{namespaced_tool.name}"] = name_map[flat_name]
+     return name_map
+ 
+ 
+diff --git a/vllm/utils/multi_stream_utils.py b/vllm/utils/multi_stream_utils.py
+index 5cb7f00f76..b92a817db8 100644
+--- a/vllm/utils/multi_stream_utils.py
++++ b/vllm/utils/multi_stream_utils.py
+@@ -109,7 +109,7 @@ def execute_in_parallel(
+ 
+     """
+     aux_results: list[Any]
+-    if aux_streams is None or not enable:
++    if aux_streams is None or not enable or torch.cuda.is_current_stream_capturing():
+         default_result = default_fn()
+         aux_results = [fn() if fn is not None else None for fn in aux_fns]
+         return default_result, aux_results
