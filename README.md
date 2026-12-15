@@ -2,11 +2,7 @@
 
 How to run [DeepSeek V4.1 Flash 1214](https://huggingface.co/diffbot/DeepSeek-V4.1-Flash-1214-EXL3-3bpw-2x-RTX-PRO-6000) (Diffbot's EXL3 3-bit
 pack of DeepSeek's 1214 weights) on **two RTX PRO 6000 Blackwell cards**, tuned for **up to 6 concurrent long-context agents** (512k max context, compaction at 400k),
-with an API key, a RAM + disk prompt cache and measured numbers.
-
-This is the 1214 version of the setup (since 2026-12-14). The 1017 pack ([diffbot/DeepSeek-V4.1-Flash-EXL3-3bpw-2x-RTX-PRO-6000](https://huggingface.co/diffbot/DeepSeek-V4.1-Flash-EXL3-3bpw-2x-RTX-PRO-6000))
-is served by the same image and the same patches; the last commit for it is tagged [`1017-pack`](../../tree/1017-pack). Already running the 1017 pack? See
-[Migrating from the 1017 pack](#migrating-from-the-1017-pack).
+with an API key, a RAM + disk prompt cache and measured numbers. Running the 1017 pack? See [Migrating from the 1017 pack](#migrating-from-the-1017-pack).
 
 ![Qwen 3.8 Flash Next NVFP4 (xhigh) vs DeepSeek 4.1 Flash EXL3 (max), side by side](docs/images/qwen-vs-deepseek.png)
 
