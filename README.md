@@ -53,21 +53,31 @@ Hugging Face repo above. Everything here was developed and measured on one machi
 ## Results (our machine)
 
 Threadripper PRO 9965WX (24 cores, CPU socket power cap 225 W), 8×32 GiB DDR5-5600, two RTX PRO 6000 (96 GB, stock clocks, 600 W limit), PCIe 5 NVMe.
-1214 pack, three passes of the same suite on 2026-12-14 (ranges are over the passes). Per-pass table, method and caveats: [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md#1214-pack-current-measured-2026-12-14).
+1214 pack, three passes of the same suite on 2026-12-14 (ranges are over the passes), against the 1017 pack's November numbers.
 
-| | |
-|---|---|
-| Single-stream cold prefill (time to first token) | 1.15–1.17 s @16k, 4.24–4.33 s @60k, 13.98–14.15 s @196k, 38.27–39.52 s @505k tokens |
-| Single-stream decode (greedy code edits) | 283–285 tok/s warm |
-| Aggregate decode, 1 / 4 / 6 streams | 283–285 / 588–629 / 638–682 tok/s |
-| Six concurrent ~404k-token requests (2.4M tokens) | all complete: 179–182 s cold, 2 s when repeated |
-| Restore of a 1M-token prompt evicted from the GPU | 1.9 s from RAM, 2.7 s from disk after a restart (109 s cold; 1017 pack, not re-run) |
-| GPU KV pool | 2.77M tokens (5.3× a full 512k request) |
-| Quality (recipe's own suite) | GSM8K-200 98.5 %, HumanEval-164 98.2 % (Diffbot publishes 98.5 % / 98.2 %), needles to 448k, tools, images |
-| 20-minute soak, six workers | 105 requests, 0 errors, no VRAM drift (1017 pack, before the 2026-11-09 update; not repeated since) |
+| | 1214 pack (2026-12-14, 3 passes) | 1017 pack (November) | Delta |
+|---|---|---|---|
+| Cold prefill, time to first token @16k tokens | 1.15–1.17 s | 1.36 s | −14 to −15 % |
+| … @60k tokens | 4.24–4.33 s | 5.00 s | −13 to −15 % |
+| … @196k tokens | 13.98–14.15 s | 15.66 s | −10 to −11 % |
+| … @505k tokens | 38.27–39.52 s | 41.6 s | −5 to −8 % |
+| Decode, 1 stream (greedy code edits) | 283–285 tok/s | 282 tok/s | +0 to +1 % |
+| Aggregate decode, 4 streams | 588–629 tok/s | 518 tok/s | +14 to +21 % |
+| Aggregate decode, 6 streams | 638–682 tok/s | 557 tok/s | +15 to +22 % |
+| Six concurrent ~404k-token requests, cold (2.4M tokens) | 179–182 s | 187 s | −3 to −4 % |
+| Same six, repeated (GPU / LMCache hit) | 2 s | 2 s | same |
+| GSM8K-200 (greedy, thinking off) | 98.5 % | 98.5 % | same |
+| HumanEval-164 (greedy, thinking off, sandboxed) | 98.2 % | 97.0 % | +1.2 points |
+| GPU KV pool | 2.77M tokens (5.3× a full 512k request) | same | same |
 
-On par with or better than the 1017 pack's November numbers (which used GPU clock offsets), at stock GPU clocks; cold prefill depends on the NVMe, CPU headroom
-and the OS page cache ([comparison and why](docs/BENCHMARKS.md#1214-pack-current-measured-2026-12-14)).
+Negative deltas are faster for times; positive deltas are faster for decode.
+
+- **Host settings:** both columns use a 225 W CPU socket cap. 1214 ran at stock GPU clocks; the 1017 runs used +350 MHz core / +4000 MHz VRAM offsets.
+- **Page cache:** each 1214 pass started with ~30 GiB of each 51.6 GiB Engram shard in the OS page cache; with an empty page cache the 505k prompt took 38.3–39.0 s.
+- **1017 sources:** decode, six-way and quality from the 2026-11-14 revision (measured 2026-11-15); the per-length prefill times from the 2026-11-09 run (not re-run after 11-14).
+- **Not re-run on 1214:** restore of a 1M-token prompt evicted from the GPU (1.9 s from RAM, 2.7 s from disk, 109 s cold) and the 20-minute six-worker soak (105 requests, 0 errors, no VRAM drift).
+
+Per-pass tables, method and caveats: [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md#1214-pack-current-measured-2026-12-14).
 
 ## Requirements
 
