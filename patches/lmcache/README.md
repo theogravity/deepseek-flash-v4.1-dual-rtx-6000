@@ -1,6 +1,6 @@
 # LMCache for DeepSeek V4.1 Flash
 
-- `build_image.sh` — derives `dsv41-flash-1017-exl3-3bpw-sm120-lmcache` from the recipe image (`pip install --no-deps lmcache==0.5.7`
+- `build_image.sh` — derives `dsv41-flash-1214-exl3-3bpw-sm120-lmcache` from the recipe image `dsv41-flash-1214-exl3-3bpw-sm120` (`pip install --no-deps lmcache==0.5.7`
   so the recipe's torch/NCCL/vLLM stay untouched). Run with `env -u SHELLOPTS bash build_image.sh`.
 - `start.sh` — container entrypoint: starts `lmcache server` (127.0.0.1:5555) beside vLLM, waits for the port, then `exec vllm "$@"`.
   Knobs via compose env: `DSV41_LMCACHE_L1_GB` (RAM tier, 48), `DSV41_LMCACHE_L2_GB` (disk tier, 128), `DSV41_LMCACHE_DIR`

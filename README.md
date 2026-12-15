@@ -94,7 +94,7 @@ A fuller, step-by-step version with prerequisite checks, timings and what a heal
 hf download diffbot/DeepSeek-V4.1-Flash-1214-EXL3-3bpw-2x-RTX-PRO-6000 --local-dir /mnt/models/dsv41-flash-1214-exl3
 R=/mnt/models/dsv41-flash-1214-exl3/recipe
 # 2. build the recipe image, its kernels and the CPU runtime (run by path, from another directory)
-BUILD_MEM=24g BUILD_CPUS=12 MAX_JOBS=6 bash $R/docker/build.sh   # skip if you built it for the 1017 pack: same image
+TAG=dsv41-flash-1214-exl3-3bpw-sm120 BUILD_MEM=24g BUILD_CPUS=12 MAX_JOBS=6 bash $R/docker/build.sh   # TAG: the script's default is still the 1017 name; built it for the 1017 pack? `docker tag` instead (see Migrating)
 MAX_JOBS=6 bash $R/kernels/build.sh                              # eight kernels, ~6 min
 bash $R/cpuexp/build.sh
 # 3. derive the LMCache image from it
@@ -115,7 +115,7 @@ the code they patch has moved.
 
 ## Migrating from the 1017 pack
 
-If you set this up for the 1017 pack, the image, the three patched vLLM files and the LMCache image are reused. What changes: the checkpoint
+If you set this up for the 1017 pack, the image, the three patched vLLM files and the LMCache image are reused (the images get the 1214 tag names, `dsv41-flash-1214-exl3-3bpw-sm120` and `dsv41-flash-1214-exl3-3bpw-sm120-lmcache`; same image ids). What changes: the checkpoint
 directory, the kernel and CPU-runtime builds (they live inside the pack's `recipe/`), the host-expert plan and one encoder file that the
 compose file now mounts from the recipe, and **the cache directory**. Details and the reasons: [`docs/TUNING.md` §8](docs/TUNING.md#8-the-1214-pack-2026-12-14-what-changed-and-how-to-switch).
 
@@ -123,7 +123,9 @@ compose file now mounts from the recipe, and **the cache directory**. Details an
 # 1. the 1214 pack, next to the old one (332 GB; keep the 1017 directory if you want to switch back)
 hf download diffbot/DeepSeek-V4.1-Flash-1214-EXL3-3bpw-2x-RTX-PRO-6000 --local-dir /mnt/models/dsv41-flash-1214-exl3
 R=/mnt/models/dsv41-flash-1214-exl3/recipe
-# 2. kernels and CPU runtime, built into the new recipe/ (no image rebuild: the 1214 docker/build.sh is identical)
+# 2. the same images under the 1214 names (no rebuild: the 1214 docker/build.sh is identical), then kernels and CPU runtime in the new recipe/
+docker tag dsv41-flash-1017-exl3-3bpw-sm120 dsv41-flash-1214-exl3-3bpw-sm120
+docker tag dsv41-flash-1017-exl3-3bpw-sm120-lmcache dsv41-flash-1214-exl3-3bpw-sm120-lmcache
 MAX_JOBS=6 bash $R/kernels/build.sh      # eight kernels now, ~6 min
 bash $R/cpuexp/build.sh
 # 3. this repo at the 1214 version, and the server
@@ -142,7 +144,7 @@ cp -a ~/.cache/dsv41-flash-exl3/{flashinfer,tilelang,torch,triton} ~/.cache/dsv4
 - The served model name, the port, the API key and the LiteLLM entry are unchanged, so clients need no change.
 - Going back: `git checkout 1017-pack` (or set `MODEL_DIR=/mnt/models/dsv41-flash-exl3`, `CACHE_DIR=~/.cache/dsv41-flash-exl3`, the 1017 plan, and
   drop the encoder mount, see TUNING §8), then `docker compose down && docker compose up -d`.
-- Deleting the 1017 pack afterwards: `rm -r /mnt/models/dsv41-flash-exl3 ~/.cache/dsv41-flash-exl3` (322 GiB + the old cache). The images stay.
+- Deleting the 1017 pack afterwards: `rm -r /mnt/models/dsv41-flash-exl3 ~/.cache/dsv41-flash-exl3` (322 GiB + the old cache). The images stay; the old 1017 tags can go with `docker rmi dsv41-flash-1017-exl3-3bpw-sm120-lmcache dsv41-flash-1017-exl3-3bpw-sm120` (only removes the tags while the 1214 tags point at the same ids).
 
 ## Repo layout
 

@@ -20,7 +20,7 @@
 # (patches in ../bench: long_prefill.py).
 services:
   deepseek-v41-flash:
-    image: dsv41-flash-1017-exl3-3bpw-sm120-lmcache
+    image: dsv41-flash-1214-exl3-3bpw-sm120-lmcache
     container_name: dsv41-flash-exl3
     init: true
     network_mode: host

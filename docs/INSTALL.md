@@ -39,12 +39,12 @@ Run the recipe's scripts **by path from a directory that is not the download** (
 ```bash
 cd ~
 R=/mnt/models/dsv41-flash-1214-exl3/recipe
-BUILD_MEM=24g BUILD_CPUS=12 MAX_JOBS=6 bash $R/docker/build.sh
+TAG=dsv41-flash-1214-exl3-3bpw-sm120 BUILD_MEM=24g BUILD_CPUS=12 MAX_JOBS=6 bash $R/docker/build.sh
 ```
 
 The script pulls the pinned vLLM nightly, applies the recipe's patch series, builds ExLlamaV3 for sm_120 and commits the image
-`dsv41-flash-1017-exl3-3bpw-sm120` (the name is historical; the 1214 recipe's `docker/build.sh` is identical to the 1017 one, so if you
-built the image for the 1017 pack, skip this step). `BUILD_MEM` defaults to 64g; lower values are fine if RAM is tight but too low gets the build container
+`dsv41-flash-1214-exl3-3bpw-sm120` (`TAG` is needed because the script's default is still the 1017 name; the 1214 recipe's `docker/build.sh` is identical to the 1017 one, so if you
+built the image for the 1017 pack, skip this step and run `docker tag dsv41-flash-1017-exl3-3bpw-sm120 dsv41-flash-1214-exl3-3bpw-sm120` instead). `BUILD_MEM` defaults to 64g; lower values are fine if RAM is tight but too low gets the build container
 OOM-killed (raise it). The build log should contain `vllm patches ok`, `vllm_exl3 ok` and `exllamav3 ok`, and end with `docker images` listing the new image (~35 GB).
 
 If the script prints nothing and exits 0, check `echo $SHELLOPTS`: an exported `onecmd` option makes every child `bash` stop after its first line; run `env -u SHELLOPTS bash $R/docker/build.sh`.
@@ -71,7 +71,7 @@ On a different CPU the pools are derived from its L3 layout (ours: 9965WX → `0
 ## 5. Build the LMCache image (~1 min)
 
 ```bash
-bash patches/lmcache/build_image.sh   # from this repo; creates dsv41-flash-1017-exl3-3bpw-sm120-lmcache
+bash patches/lmcache/build_image.sh   # from this repo; creates dsv41-flash-1214-exl3-3bpw-sm120-lmcache
 ```
 
 It only adds `lmcache==0.5.7` (with `--no-deps`, so the recipe's torch/NCCL/vLLM stay untouched).
@@ -133,7 +133,7 @@ The first requests after boot are slow while the remaining kernels compile. Benc
 docker logs --since 10m dsv41-flash-exl3     # recent logs (use --since: a restarted container keeps older runs' logs)
 ```
 
-Removing everything: `docker compose down`, `docker rmi dsv41-flash-1017-exl3-3bpw-sm120-lmcache dsv41-flash-1017-exl3-3bpw-sm120`, then delete the model
+Removing everything: `docker compose down`, `docker rmi dsv41-flash-1214-exl3-3bpw-sm120-lmcache dsv41-flash-1214-exl3-3bpw-sm120`, then delete the model
 directory and `CACHE_DIR`.
 
 ## 10. If a step fails

@@ -26,7 +26,7 @@ OUT = os.environ.get("OUT", f"/tmp/quality-{MODEL.replace('/', '_')}-{int(time.t
 
 # --- sandbox: model-written code never runs on the host. Each program runs in a throwaway container: no network, read-only
 # root, non-root user, no capabilities, memory/pid/cpu caps. (The upstream probe used sys.executable on the host.)
-SANDBOX_IMAGE = os.environ.get("SANDBOX_IMAGE", "dsv41-flash-1017-exl3-3bpw-sm120")
+SANDBOX_IMAGE = os.environ.get("SANDBOX_IMAGE", "dsv41-flash-1214-exl3-3bpw-sm120")
 
 
 def sandbox_run(path):

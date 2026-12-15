@@ -29,7 +29,7 @@ its first line (use `env -u SHELLOPTS bash script.sh`).
 ```bash
 hf download diffbot/DeepSeek-V4.1-Flash-1214-EXL3-3bpw-2x-RTX-PRO-6000 --local-dir /mnt/models/dsv41-flash-1214-exl3   # 332 GB
 R=/mnt/models/dsv41-flash-1214-exl3/recipe
-BUILD_MEM=24g BUILD_CPUS=12 MAX_JOBS=6 bash $R/docker/build.sh   # recipe image dsv41-flash-1017-exl3-3bpw-sm120 (historical name; same image as the 1017 recipe builds), ~10 min
+TAG=dsv41-flash-1214-exl3-3bpw-sm120 BUILD_MEM=24g BUILD_CPUS=12 MAX_JOBS=6 bash $R/docker/build.sh   # recipe image (the script's default TAG is the 1017 name; same image as the 1017 recipe builds), ~10 min
 MAX_JOBS=6 bash $R/kernels/build.sh                              # 8 sm_120 kernels, ~6 min, no GPU
 bash $R/cpuexp/build.sh                                          # CPU host-expert runtime, ~1 min, built with -march=native for THIS cpu
 bash $R/cpuexp/check_host.sh --bandwidth                         # server stopped; the recipe wants >=180 GB/s (we measured 251.8)
@@ -41,7 +41,7 @@ cd compose && docker compose up -d                               # ~5 min to hea
 If the recipe's image changes (different vLLM, different recipe commit), regenerate the mounted patches from the new image's stock files:
 
 ```bash
-IMG=dsv41-flash-1017-exl3-3bpw-sm120
+IMG=dsv41-flash-1214-exl3-3bpw-sm120
 V=/usr/local/lib/python3.12/dist-packages/vllm
 docker run --rm --entrypoint cat $IMG $V/models/deepseek_v41/common/engram.py                     > engram.py
 docker run --rm --entrypoint cat $IMG $V/model_executor/model_loader/ep_weight_filter.py          > ep_weight_filter.py
@@ -247,7 +247,7 @@ re-made for DeepSeek's 1214 weights (its `recipe/RELEASE_NOTES.md`). What that m
 | | 1017 pack | 1214 pack | Effect here |
 |---|---|---|---|
 | Weights | `DeepSeek-V4.1-Flash-1017` | `DeepSeek-V4.1-Flash-1214`, all 48 shards differ (332 GB) | new `MODEL_DIR`; the Engram tables are still int4 in shards 47/48 and the NVMe patch finds them through the safetensors index |
-| Serving image | `dsv41-flash-1017-exl3-3bpw-sm120` | the same: the 1214 `docker/build.sh` is byte-identical | no rebuild; the three patched vLLM files in `patches/` apply unchanged (the name is historical) |
+| Serving image | `dsv41-flash-1017-exl3-3bpw-sm120` (+ `-lmcache`) | the same build, now tagged `dsv41-flash-1214-exl3-3bpw-sm120` (+ `-lmcache`): the 1214 `docker/build.sh` is byte-identical | no rebuild, `docker tag` the existing images (below); the three patched vLLM files in `patches/` apply unchanged |
 | Host-expert plan | `plan-1017-agent30-c512.json` | `plan-1214-agent30-c512.json`: same 5,296 host experts and 512 cache slots, re-ranked by the 1214 model's routing | `EXL3_HOST_EXPERTS` points at the new file; the plans are not interchangeable |
 | Prompt encoding | 1017 reference | 1214 keeps grounding tokens (`<｜ref｜>`, `<｜box｜>`, ...) inside tool-call arguments as control tokens | the compose file mounts `recipe/patches/vllm/deepseek_v41_encoding.py` over the image's encoder, as the recipe's `serve.sh` does |
 | Kernels, CPU runtime, mounted recipe files | 2026-11-14 revision | the 2026-11-23 revision's sources (two more kernels, `exl3_cpu_speedups3.py`, `moe_runner_glue.py`, `dspark/`, `kv_layout/`); the files this setup mounts are identical to the 1017 pack's | rebuild `kernels/build.sh` and `cpuexp/build.sh` inside the new pack directory (the builds live under `recipe/`); the 2026-11-23 switches are covered in §8b |
@@ -260,6 +260,8 @@ Switching an existing 1017 install:
 hf download diffbot/DeepSeek-V4.1-Flash-1214-EXL3-3bpw-2x-RTX-PRO-6000 --local-dir /mnt/models/dsv41-flash-1214-exl3   # 332 GB
 R=/mnt/models/dsv41-flash-1214-exl3/recipe
 MAX_JOBS=6 bash $R/kernels/build.sh && bash $R/cpuexp/build.sh      # ~7 min; no image rebuild
+docker tag dsv41-flash-1017-exl3-3bpw-sm120 dsv41-flash-1214-exl3-3bpw-sm120                    # same image ids, 1214 names
+docker tag dsv41-flash-1017-exl3-3bpw-sm120-lmcache dsv41-flash-1214-exl3-3bpw-sm120-lmcache
 (cd compose && docker compose down)                                  # the 1017 server
 cp -a ~/.cache/dsv41-flash-exl3/{flashinfer,tilelang,torch,triton} ~/.cache/dsv41-flash-1214-exl3/   # optional: reuse the kernel JIT caches (never lmcache/)
 $EDITOR compose/.env                                                 # MODEL_DIR / CACHE_DIR only if you do not use the new defaults
