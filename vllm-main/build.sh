@@ -2,8 +2,9 @@
 # Build the serving image on a current vLLM nightly instead of the recipe's pinned nightly-5555a2d8 (2026-10-13).
 # Same contents as the recipe's docker/build.sh, rebased:
 #   vllm/vllm-openai:nightly-44d15cc4 (vLLM main 2026-12-14; torch 2.14 cu132, FlashInfer 0.7.6, Python 3.14, lmcache 0.5.8)
-#   + vllm-series.diff (this directory): the recipe's vLLM patch series ported to that commit, plus this repo's three vLLM
-#     patches (NVMe Engram, x-api-key auth). What was dropped because upstream has it, and how the rest was ported: README.md.
+#   + vllm-series.diff (this directory): the recipe's vLLM patch series ported to that commit, plus this repo's vLLM patches
+#     (NVMe Engram: engram.py + ep_weight_filter.py; x-api-key auth). What was dropped because upstream has it, and how the rest
+#     was ported: README.md.
 #   + lmcache-distinct-specs.py: the base's LMCache 0.5.8 reads a KVCacheGroup property vLLM removed on 2026-12-13
 #   + vllm-exl3 d3cfd394 with the recipe's patches/vllm-exl3/exl3-sm120.patch (unchanged; AGPL-3.0)
 #   + ExLlamaV3 5be88657 built for sm_120a against the base's torch
@@ -47,7 +48,7 @@ clang++-18 --version | head -1
 rm -rf /opt/exllamav3 /opt/vllm-exl3 /var/lib/apt/lists/*'
 docker commit --change 'ENV VLLM_PLUGINS=vllm_exl3' --change 'ENV DSV41_ENGRAM_DISK=0' --change 'ENV DSV41_ENGRAM_INT4=1' \
   --change 'ENV VLLM_NO_USAGE_STATS=1' --change 'ENV DO_NOT_TRACK=1' --change "LABEL ds41.vllm.base=\"$BASE\"" \
-  --change 'LABEL ds41.vllm.series="v41-parser-strict-dsml v41-namespaces-thinking (ported; vllm-main/vllm-series.diff)"' \
+  --change 'LABEL ds41.vllm.series="recipe series ported to vLLM main + engram-nvme + api-auth (vllm-main/vllm-series.diff, vllm-main/README.md)"' \
   --change 'ENTRYPOINT ["vllm","serve"]' --change 'CMD []' "$C" "$TAG"
 docker rm "$C" >/dev/null
 docker images "$TAG"

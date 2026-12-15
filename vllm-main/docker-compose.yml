@@ -2,7 +2,7 @@
 # whose changes are now built into the image (the 1214 encoder, our NVMe Engram + auth files) or that upstream replaced (the recipe's
 # replay-trim layer skip and tokenizer memo; upstream has its own replay trim, #65524). Python 3.14 paths. LMCache keeps the legacy CUDA IPC
 # path (lmcache.mp.use_vmm_api false): its VMM path needs vLLM's extensible KV cache, which sizes the pool from measured memory and so
-# cannot take --kv-cache-memory. Usage:
+# cannot take --kv-cache-memory. Same container name and port as ../compose: stop that server first. Usage:
 #   cd vllm-main && docker compose --env-file ../compose/.env up -d
 services:
   deepseek-v41-flash:
@@ -127,7 +127,9 @@ services:
       DS41_WKV_REPLICATE: "0"
       DS41_WKV_MIN_ROWS: "1024"
       DS41_MHC_OVERLAP: "0"
-      # Chat encoding / DSML tool parsing patches baked into the image by the recipe.
+      # Chat encoding / DSML tool parsing switches, re-implemented on upstream code in vllm-series.diff (same names and defaults).
+      # REPLAY_FINAL_WINDOW and SEGMENT_ENCODE are not ported (upstream has its own replay trim and segment-wise encoding): no-ops
+      # on this image, kept so the environment matches ../compose/docker-compose.yml.
       VLLM_DS41_REPLAY_FINAL_WINDOW: "1"
       VLLM_DS41_SEGMENT_ENCODE: "1"
       VLLM_DS41_EFFORT_ALIASES: "1"

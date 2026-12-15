@@ -21,6 +21,9 @@ with: `export API_KEY=...`. Methodology, pitfalls and results: [`../docs/BENCHMA
 - `run_quality.sh` — Diffbot's validation suite (short sweep, tool calls, image, needles ~100k/250k/448k, GSM8K-200 + HumanEval-164 with thinking off).
   Needs the recipe checkout (`RECIPE`, default `/mnt/models/dsv41-flash-1214-exl3/recipe`). HumanEval code runs through `quality_probe_sandboxed.py`
   (a modified copy of the recipe's probe) in a throwaway no-network container; it uses the recipe image by default (`SANDBOX_IMAGE`).
+- `encoder_parity.py capture|render|compare` — sends 50 fixed requests (46 chat with `return_token_ids`, 4 Anthropic `/v1/messages`) and records the
+  rendered prompt token IDs (input token count for messages); `compare ref.json new.json` reports identical cases and the first differing token.
+  `render` targets a GPU-less `vllm launch render` server. Used to check [`../vllm-main`](../vllm-main/README.md#encoder-parity) against the recipe image.
 - `watch.sh` — logs host RAM, container RSS and VRAM every 5 s and stops the container if available RAM drops below 10 GiB (for first boots that risk a host OOM).
 
 Use a new seed for every cold measurement; page and prefix caches make repeats look far faster than they are.
