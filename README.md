@@ -4,6 +4,11 @@ How to run [DeepSeek V4.1 Flash 1214](https://huggingface.co/diffbot/DeepSeek-V4
 pack of DeepSeek's 1214 weights) on **two RTX PRO 6000 Blackwell cards**, tuned for **up to 6 concurrent long-context agents** (512k max context, compaction at 400k),
 with an API key, a RAM + disk prompt cache and measured numbers. Running the 1017 pack? See [Migrating from the 1017 pack](#migrating-from-the-1017-pack).
 
+> **Faster on the same hardware:** with 2× RTX PRO 6000 and 256 GB of RAM, [White Whale](https://github.com/theogravity/white-whale),
+> a native Rust + CUDA engine for the same 1214 pack, decodes 25–118 % faster than this vLLM stack at 1–6 concurrent sessions and
+> 4k–400k contexts, with equal quality ([measured head to head](https://github.com/theogravity/white-whale#headline-benchmarks)).
+> This stack still leads cold prefill and planning text, and runs with about 128 GiB of RAM.
+
 ![Qwen 3.8 Flash Next NVFP4 (xhigh) vs DeepSeek 4.1 Flash EXL3 (max), side by side](docs/images/qwen-vs-deepseek.png)
 
 **Host RAM: about 77 GiB for vLLM (measured) plus the LMCache RAM tier you choose. Estimated minimum ~96–112 GiB, recommended 128 GiB; we only ever
