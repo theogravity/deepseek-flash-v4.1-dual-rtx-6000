@@ -4,10 +4,11 @@ How to run [DeepSeek V4.1 Flash 1214](https://huggingface.co/diffbot/DeepSeek-V4
 pack of DeepSeek's 1214 weights) on **two RTX PRO 6000 Blackwell cards**, tuned for **up to 6 concurrent long-context agents** (512k max context, compaction at 400k),
 with an API key, a RAM + disk prompt cache and measured numbers. Running the 1017 pack? See [Migrating from the 1017 pack](#migrating-from-the-1017-pack).
 
-> **Faster on the same hardware:** with 2× RTX PRO 6000 and 256 GB of RAM, [White Whale](https://github.com/theogravity/white-whale),
-> a native Rust + CUDA engine for the same 1214 pack, decodes 25–118 % faster than this vLLM stack at 1–6 concurrent sessions and
-> 4k–400k contexts, with equal quality ([measured head to head](https://github.com/theogravity/white-whale#headline-benchmarks)).
-> This stack still leads cold prefill and planning text, and runs with about 128 GiB of RAM.
+> **Want more speed? Try [White Whale](https://github.com/theogravity/white-whale).** It's my native Rust + CUDA engine for this
+> same 1214 pack. With 2× RTX PRO 6000 and 256 GB of RAM it decodes 25–118 % faster than this vLLM stack
+> ([benchmarks](https://github.com/theogravity/white-whale#headline-benchmarks)), and it runs from a published Docker image in a
+> few commands ([quick start](https://github.com/theogravity/white-whale#run-without-cloning)). This setup is still the better fit
+> with about 128 GiB of RAM, or if cold-prompt speed matters most to you.
 
 ![Qwen 3.8 Flash Next NVFP4 (xhigh) vs DeepSeek 4.1 Flash EXL3 (max), side by side](docs/images/qwen-vs-deepseek.png)
 
