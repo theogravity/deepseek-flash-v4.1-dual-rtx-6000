@@ -7,8 +7,7 @@ with an API key, a RAM + disk prompt cache and measured numbers. Running the 101
 > **Want more speed? Try [White Whale](https://github.com/theogravity/white-whale).** It's my native Rust + CUDA engine for this
 > same 1214 pack. With 2× RTX PRO 6000 and 256 GB of RAM it decodes 25–118 % faster than this vLLM stack
 > ([benchmarks](https://github.com/theogravity/white-whale#headline-benchmarks)), and it runs from a published Docker image in a
-> few commands ([quick start](https://github.com/theogravity/white-whale#run-without-cloning)). This setup is still the better fit
-> with about 128 GiB of RAM, or if cold-prompt speed matters most to you.
+> few commands ([quick start](https://github.com/theogravity/white-whale#run-without-cloning)).
 
 ![Qwen 3.8 Flash Next NVFP4 (xhigh) vs DeepSeek 4.1 Flash EXL3 (max), side by side](docs/images/qwen-vs-deepseek.png)
 
