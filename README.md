@@ -5,9 +5,10 @@ pack of DeepSeek's 1214 weights) on **two RTX PRO 6000 Blackwell cards**, tuned 
 with an API key, a RAM + disk prompt cache and measured numbers. Running the 1017 pack? See [Migrating from the 1017 pack](#migrating-from-the-1017-pack).
 
 > **Want more speed? Try [White Whale](https://github.com/theogravity/white-whale).** It's my native Rust + CUDA engine for this
-> same 1214 pack. With 2× RTX PRO 6000 and 256 GB of RAM it decodes 25–118 % faster than this vLLM stack
-> ([benchmarks](https://github.com/theogravity/white-whale#headline-benchmarks)), and it runs from a published Docker image in a
-> few commands ([quick start](https://github.com/theogravity/white-whale#run-without-cloning)).
+> same 1214 pack. On 2× RTX PRO 6000 with 256 GB of RAM it decodes 25–118 % faster than this vLLM stack
+> ([benchmarks](https://github.com/theogravity/white-whale#headline-benchmarks)); hosts with 192 or 128 GB of RAM run it too,
+> with slower cold prompts ([smaller hosts](https://github.com/theogravity/white-whale#hosts-with-192-or-128-gb-ram)). It runs
+> from a published Docker image in a few commands ([quick start](https://github.com/theogravity/white-whale#run-without-cloning)).
 
 ![Qwen 3.8 Flash Next NVFP4 (xhigh) vs DeepSeek 4.1 Flash EXL3 (max), side by side](docs/images/qwen-vs-deepseek.png)
 
